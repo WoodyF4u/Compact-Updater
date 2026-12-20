@@ -44,7 +44,9 @@ $extWeergave     = ($_GET['ext_weergave'] ?? 'extensie') === 'site' ? 'site' : '
 
 $anderenToegestaan = haalInstelling($pdo, 'updates_anderen_toestaan', '0') === '1';
 $mailAan           = haalInstelling($pdo, 'updates_mail', '1') === '1';
+$mailHandmatigAan  = haalInstelling($pdo, 'updates_mail_handmatig', '0') === '1';
 $snapshotAan       = haalInstelling($pdo, 'updates_snapshot', '1') === '1';
+$delenAan          = updatesDelenAan($pdo);
 $adminToolsAan     = haalInstelling($pdo, 'updates_admintools', '1') === '1';
 $kernHoofdversieAan = haalInstelling($pdo, 'updates_kern_hoofdversie', '0') === '1';
 $vensterVan        = haalInstelling($pdo, 'updates_venster_van', '');
@@ -336,6 +338,12 @@ function updateRij(array $u, array $sites, array $beleid, bool $magBijwerken, st
         : '<button type="button" class="knop knop-klein" onclick="slaOver(' . $sid . ', ' . (int) $u['extension_id'] . ', \'' . h($u['nieuwe_versie']) . '\')" title="Alleen deze versie overslaan; een volgende versie verschijnt weer">Versie overslaan</button>';
 
     $info = $u['infourl'] ? ' <a href="' . h($u['infourl']) . '" target="_blank" rel="noopener" title="Informatie over deze versie">ℹ️</a>' : '';
+    // Gevonden door een andere site: het pakket komt via die site.
+    if (($u['bron_site_id'] ?? null) !== null) {
+        $bronNaam = isset($sites[(int) $u['bron_site_id']]) ? $sites[(int) $u['bron_site_id']]['domein'] : 'een eerder gedownload pakket';
+        $info .= ' <span class="badge" title="Joomla vond deze update op deze site zelf niet. ' . h($bronNaam)
+            . ' vond hem wel; bij het bijwerken downloadt die site het pakket en brengt de monitor het hierheen.">🔗 via ' . h($bronNaam) . '</span>';
+    }
 
     return '<tr id="rij-' . $sid . '-' . (int) $u['extension_id'] . '"' . ($overgeslagen ? ' class="gedimd"' : '') . '>'
         . $eersteKolom
@@ -425,47 +433,28 @@ h2 {
     padding: 4px 9px;
 }
 
-/* Opslaan: blauw, zoals op de configuratiepagina. */
-.knop.opslaan {
-    background: #1f6fa8;
-}
-
-.knop.opslaan:hover {
-    background: #175a87;
-}
-
-/* Een knop waar je iets mee moet: blauw met witte tekst, zoals op de rest
-   van de monitor. */
-.knop.knop-blauw {
-    background: #1f6fa8;
-    color: white;
-}
-
-.knop.knop-blauw:hover:not(:disabled) {
-    background: #175a87;
-}
-
-/* "Updates ophalen": geel met zwarte tekst, zodat die linksboven opvalt. */
-.knop.knop-geel:not(:disabled) {
+/* Kleuren op deze pagina: blauw is alleen voor het actieve tabblad. Een
+   knop waar je iets mee moet ("Updates ophalen", "Alle geactiveerde
+   updates uitvoeren", "verouderde plugin(s) bijwerken", "Opslaan", ...)
+   is geel met zwarte tekst; de overige knoppen zijn donkergrijs. */
+.knop.knop-geel:not(:disabled),
+.knop.knop-actie:not(:disabled),
+.knop.opslaan:not(:disabled) {
     background: #f5c518;
     color: #000;
     font-weight: bold;
 }
 
-.knop.knop-geel:hover:not(:disabled) {
+.knop.knop-geel:hover:not(:disabled),
+.knop.knop-actie:hover:not(:disabled),
+.knop.opslaan:hover:not(:disabled) {
     background: #ddb012;
 }
 
-/* "Alle geactiveerde updates uitvoeren" zodra er iets klaarstaat: blauw,
-   vet en met een rand eromheen, zodat hij naast de gele knop opvalt. */
-.knop.knop-opvallend:not(:disabled) {
-    font-weight: bold;
-    box-shadow: 0 0 0 2px var(--thema-kader-bg), 0 0 0 4px #1f6fa8;
-}
-
-/* Rechtsboven: de versie van deze uitbreiding, of een knop als er een
-   nieuwere versie is. */
+/* Rechtsboven, links van de knoppen: de versie van deze uitbreiding, of
+   een knop als er een nieuwere versie is (net als op de Uptime-pagina). */
 .zelf-versie {
+    font-weight: normal;
     display: inline-flex;
     align-items: center;
     padding: 4px 10px;
@@ -476,11 +465,14 @@ h2 {
     white-space: nowrap;
 }
 
+.herscan-regel {
+    margin-top: 4px;
+}
+
 .knop.zelf-nieuw:not(:disabled) {
-    background: #1f6fa8;
-    color: white;
+    background: #f5c518;
+    color: #000;
     font-weight: bold;
-    box-shadow: 0 0 0 2px var(--thema-kader-bg), 0 0 0 4px #f5c518;
 }
 
 /* Een actieknop onder een melding, op een eigen regel. */
@@ -489,8 +481,8 @@ h2 {
 }
 
 /* Tabbladen voor de onderdelen van de pagina: een duidelijke balk met
-   grote knoppen; het gekozen tabblad blauw met witte tekst, net als de
-   actieknoppen van de monitor, met een blauwe lijn eronder. */
+   grote knoppen; het gekozen tabblad blauw met witte tekst, met een
+   blauwe lijn eronder. */
 .tabbladen {
     display: flex;
     gap: 6px;
@@ -843,9 +835,10 @@ table {
     margin-bottom: 10px;
 }
 
+/* Kolomkoppen zoals op de monitorpagina: donkergrijs, in licht en donker. */
 th {
-    background: var(--thema-kop-bg);
-    color: var(--thema-kop-tekst);
+    background: #333;
+    color: white;
     padding: 6px 4px;
     text-align: left;
     /* Lopen koppen bij een smal scherm over meer regels, dan blijven ze
@@ -944,11 +937,61 @@ input[type="number"] {
     margin-bottom: 3px;
 }
 
-/* Wat het blok aan het doen is, in één oogopslag. */
+/* Wat het blok aan het doen is, in één oogopslag. Blijft bovenaan in
+   beeld staan terwijl de lijst eronder langs schuift. */
 .voortgang-kop {
+    position: sticky;
+    top: 0;
+    z-index: 5;
     font-size: 16px;
     font-weight: bold;
-    margin-bottom: 4px;
+    margin: -12px -15px 4px -15px;
+    padding: 10px 15px 6px 15px;
+    background: var(--thema-kader-bg);
+    border-bottom: 1px solid var(--thema-rand);
+}
+
+#voortgang-teller {
+    font-size: 13px;
+    font-weight: normal;
+    color: var(--thema-uitleg-tekst);
+}
+
+/* Sites die nog aan de beurt moeten komen. */
+#voortgang li.wacht {
+    color: var(--thema-uitleg-tekst);
+    opacity: 0.75;
+}
+
+/* Onderaan midden in beeld zolang het voortgangsblok (deels) buiten beeld is:
+   hoe ver het is, en na afloop dat het klaar is. Klik = erheen. */
+#voortgang-zweef {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    max-width: calc(100vw - 140px);
+    z-index: 50;
+    display: none;
+    padding: 10px 16px;
+    border: 2px solid var(--thema-groen);
+    border-radius: 8px;
+    background: var(--thema-kader-bg);
+    color: inherit;
+    font-size: 14px;
+    font-weight: bold;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    cursor: pointer;
+}
+
+#voortgang-zweef.klaar {
+    background: #f5c518;
+    border-color: #f5c518;
+    color: #000;
+}
+
+.knop-instellingen {
+    margin-left: auto;
 }
 
 /* Afronding: wat ruimte boven "Klaar" en daaronder de knop. */
@@ -1020,10 +1063,11 @@ input[type="number"] {
     <button type="button" class="knop knop-geel knop-ophalen" onclick="haalAllesOp('alle')" title="Laat Joomla op alle sites met de plugin opnieuw naar updates zoeken. Volgens de laatste scan van de monitor heeft geen site verouderde extensies<?php echo h($scanTijd); ?>."><span class="icoon-glyph">🔍</span> Updates ophalen bij alle sites (<?php echo count($sitesMetPlugin); ?>)</button>
     <?php endif; ?>
     <?php // Staan er updates klaar die mee mogen, dan in de actiekleur: hier moet je iets mee. ?>
-    <button type="button" class="knop<?php echo $aantalTaken > 0 ? ' knop-blauw knop-opvallend' : ''; ?>" id="knop-alles" onclick="voerAllesUit()" <?php echo $aantalTaken === 0 ? 'disabled' : ''; ?> title="Installeert alle updates met een ✅, over alle sites heen"><span class="icoon-glyph">▶</span> Alle geactiveerde updates uitvoeren (<?php echo $aantalTaken; ?>)</button>
-    <button type="button" class="knop" onclick="document.getElementById('instellingen').style.display = document.getElementById('instellingen').style.display === 'block' ? 'none' : 'block'"><span class="icoon-glyph">⚙️</span> Instellingen</button>
+    <button type="button" class="knop<?php echo $aantalTaken > 0 ? ' knop-actie' : ''; ?>" id="knop-alles" onclick="voerAllesUit()" <?php echo $aantalTaken === 0 ? 'disabled' : ''; ?> title="Installeert alle updates met een ✅, over alle sites heen"><span class="icoon-glyph">▶</span> Alle geactiveerde updates uitvoeren (<?php echo $aantalTaken; ?>)</button>
 <?php echo hulpIcoon('updates-alles', 'Updates ophalen laat Joomla opnieuw zoeken: alleen op de sites waar de laatste scan van de monitor verouderde extensies vond, of op alle sites. Alle geactiveerde updates uitvoeren installeert alles met een ✅ in de kolom Bij alles uitvoeren, over alle sites heen.'); ?>
     <span id="voortgang-tekst" class="klein"></span>
+    <button type="button" class="knop knop-instellingen" onclick="document.getElementById('instellingen').style.display = document.getElementById('instellingen').style.display === 'block' ? 'none' : 'block'"><span class="icoon-glyph">⚙️</span> Instellingen</button>
+    <a class="knop" href="help.php#updates" target="_blank" rel="noopener" title="Uitgebreide uitleg over alles in Updates (opent in een nieuw tabblad)"><span class="icoon-glyph">❓</span> Help</a>
 </div>
 
 <div class="paneel" id="instellingen" style="display: none;">
@@ -1033,11 +1077,19 @@ input[type="number"] {
     </div>
     <div class="regel">
         <input type="checkbox" id="inst-mail" <?php echo $mailAan ? 'checked' : ''; ?>>
-        <label for="inst-mail">Na <em>Alle geactiveerde updates uitvoeren</em> en na de cronjob één samenvattende e-mail sturen (naar het adres bij Configuratie &gt; E-mail)</label>
+        <label for="inst-mail">Na de <strong>cronjob</strong> één samenvattende e-mail sturen (naar het adres bij Configuratie &gt; E-mail)</label>
+    </div>
+    <div class="regel">
+        <input type="checkbox" id="inst-mail-handmatig" <?php echo $mailHandmatigAan ? 'checked' : ''; ?>>
+        <label for="inst-mail-handmatig">Ook na <em>Alle geactiveerde updates uitvoeren</em> (zelf gestart) een samenvattende e-mail sturen</label>
     </div>
     <div class="regel">
         <input type="checkbox" id="inst-snapshot" <?php echo $snapshotAan ? 'checked' : ''; ?>>
         <label for="inst-snapshot">Vóór elke update een <strong>snapshot</strong> maken, zodat de update terug te zetten is (aanbevolen)</label>
+    </div>
+    <div class="regel">
+        <input type="checkbox" id="inst-delen" <?php echo $delenAan ? 'checked' : ''; ?>>
+        <label for="inst-delen"><strong>Gedeelde updates</strong>: vindt een site een update die een andere site met dezelfde extensie zelf niet vindt (bijvoorbeeld omdat de server van de maker vanaf die hosting niet bereikbaar is), die update ook daar aanbieden; het pakket komt dan via de site die het wél kon downloaden (aanbevolen)</label>
     </div>
     <div class="regel">
         <input type="checkbox" id="inst-admintools" <?php echo $adminToolsAan ? 'checked' : ''; ?>>
@@ -1060,8 +1112,9 @@ input[type="number"] {
     <div class="klein"><?php echo hulpIcoon('updates-instellingen', 'Uitleg bij elke instelling: sites van anderen, de samenvattende e-mail, snapshots, Admin Tools en de cronjob.'); ?> Automatisch bijwerken op een vast tijdstip kan met een cronjob op <code>uitbreidingen/updates/cron_updates.php</code>, met dezelfde geheime cron-code als de gewone cronjob (Configuratie). Bij voorkeur via PHP op de commandoregel: <code>php uitbreidingen/updates/cron_updates.php --cron_code=...</code>, omdat het bijwerken van veel sites lang kan duren.</div>
 </div>
 
+<button type="button" id="voortgang-zweef" onclick="voortgangNaarBeeld()"></button>
 <div id="voortgang">
-    <div class="voortgang-kop" id="voortgang-kop">Bezig…</div>
+    <div class="voortgang-kop" id="voortgang-kop"><span id="voortgang-kop-tekst">Bezig…</span> <span id="voortgang-teller"></span></div>
     <div class="klein" id="voortgang-titel"></div>
     <ol id="voortgang-lijst"></ol>
     <div id="voortgang-slot"></div>
@@ -1071,18 +1124,28 @@ input[type="number"] {
 // Tabbladen
 // ------------------------------------------------------------------
 ?>
+<?php
+// Een vraagteken in een tabblad: de klik mag niet ook het tabblad openen.
+$tabHulp = function (string $anker, string $tekst): string {
+    return ' ' . str_replace(
+        ['onclick="toonHulpPopup(this)"', "onkeydown=\"if("],
+        ['onclick="event.stopPropagation(); toonHulpPopup(this)"', "onkeydown=\"event.stopPropagation(); if("],
+        hulpIcoon($anker, $tekst)
+    );
+};
+?>
 <div class="tabbladen" role="tablist">
-    <button type="button" class="tabblad<?php echo $tab === 'updates' ? ' actief' : ''; ?>" data-tab="updates" onclick="toonTab('updates')">📦 Beschikbare updates <span class="categorie-aantal" id="tab-aantal-updates"><?php echo count($updates); ?></span></button>
-    <button type="button" class="tabblad<?php echo $tab === 'extensies' ? ' actief' : ''; ?>" data-tab="extensies" onclick="toonTab('extensies')" title="Extensies waarvoor Joomla zelf naar updates zoekt">🧩 Extensies <span class="categorie-aantal"><?php echo $aantalMetUpdatesite; ?></span></button>
-    <button type="button" class="tabblad<?php echo $tab === 'joomla' ? ' actief' : ''; ?>" data-tab="joomla" onclick="toonTab('joomla')" title="Joomla zelf bijwerken">🏛️ Joomla<?php echo $kernAantalUpdates ? ' <span class="categorie-aantal" title="Sites met een Joomla-update">' . $kernAantalUpdates . '</span>' : ''; ?></button>
-    <button type="button" class="tabblad<?php echo $tab === 'plugins' ? ' actief' : ''; ?>" data-tab="plugins" onclick="toonTab('plugins')">🔌 Updater-plugins
+    <button type="button" class="tabblad<?php echo $tab === 'updates' ? ' actief' : ''; ?>" data-tab="updates" onclick="toonTab('updates')">Beschikbare updates <span class="categorie-aantal" id="tab-aantal-updates"><?php echo count($updates); ?></span><?php echo $tabHulp('updates-lijst', 'Alle updates die Joomla op de sites heeft gevonden, per extensie of per website, met wat er bij Alle geactiveerde updates uitvoeren mee gaat.'); ?></button>
+    <button type="button" class="tabblad<?php echo $tab === 'extensies' ? ' actief' : ''; ?>" data-tab="extensies" onclick="toonTab('extensies')" title="Extensies waarvoor Joomla zelf naar updates zoekt">Extensies <span class="categorie-aantal"><?php echo $aantalMetUpdatesite; ?></span><?php echo $tabHulp('updates-extensie-instellingen', 'Alle extensies op de sites, en per extensie en per site wat er met hun updates mag gebeuren: handmatig, automatisch of overslaan.'); ?></button>
+    <button type="button" class="tabblad<?php echo $tab === 'joomla' ? ' actief' : ''; ?>" data-tab="joomla" onclick="toonTab('joomla')" title="Joomla zelf bijwerken">Joomla<?php echo $kernAantalUpdates ? ' <span class="categorie-aantal" title="Sites met een Joomla-update">' . $kernAantalUpdates . '</span>' : ''; ?><?php echo $tabHulp('updates-joomla', 'Joomla zelf bijwerken: per site de huidige versie en de beschikbare update, en wat er automatisch mag. Er wordt vooraf geen back-up gemaakt.'); ?></button>
+    <button type="button" class="tabblad<?php echo $tab === 'plugins' ? ' actief' : ''; ?>" data-tab="plugins" onclick="toonTab('plugins')">Updater-plugins
         <span id="plugin-tellers">
         <?php if ($sitesZonderPlugin): ?><span class="badge"><?php echo $sitesZonderPlugin; ?> zonder plugin</span><?php endif; ?>
         <?php if ($sitesVerouderd): ?><span class="badge"><?php echo $sitesVerouderd; ?> verouderd</span><?php endif; ?>
         <?php if ($sitesMetMelding): ?><span class="badge" title="Sites met een melding: een fout, uitgeschakelde updatesites of updates die uit staan"><span class="geel">⚠️ <?php echo $sitesMetMelding; ?></span></span><?php endif; ?>
-        </span>
+        </span><?php echo $tabHulp('updates-plugin', 'De plugin Compact Updater op elke site: installeren, bijwerken, uitsluiten of verwijderen. Via de plugin haalt de monitor updates op en installeert hij ze.'); ?>
     </button>
-    <button type="button" class="tabblad<?php echo $tab === 'geschiedenis' ? ' actief' : ''; ?>" data-tab="geschiedenis" onclick="toonTab('geschiedenis')">🕓 Geschiedenis</button>
+    <button type="button" class="tabblad<?php echo $tab === 'geschiedenis' ? ' actief' : ''; ?>" data-tab="geschiedenis" onclick="toonTab('geschiedenis')">Geschiedenis<?php echo $tabHulp('updates-geschiedenis', 'Wat er via de monitor is bijgewerkt of teruggezet, per site, met de uitkomst.'); ?></button>
 </div>
 
 <?php
@@ -1363,6 +1426,33 @@ $kernStandaard = $beleid[0][UPDATES_KERN_SLEUTEL] ?? 'handmatig';
             : 'Bijwerken naar een nieuwe hoofdversie staat uit; zet het aan bij <em>Instellingen</em> als je dat wilt.'; ?></div>
     </div>
 
+    <?php
+    // Sites die met de knop "Joomla bijwerken op alle sites" meegaan: een
+    // update binnen de huidige hoofdversie, een plugin die dat kan, en niet
+    // uitgesloten of op "Overslaan" gezet. Het is een knop die je zelf
+    // indrukt, dus Handmatig doet wel mee (net als de knop per site).
+    $kernAlle = [];
+    foreach ($sites as $kaSid => $kaSite) {
+        $kaK = $koppelingen[$kaSid] ?? null;
+        $kaU = $kernUpdates[$kaSid] ?? null;
+        if ($kaU === null || $kaK === null || isset($uitgesloten[$kaSid]) || !$magBijwerken
+            || empty($kaK['plugin_versie']) || version_compare((string) $kaK['plugin_versie'], '2.1.0', '<')
+            || updatesEffectieveStand($beleid, (int) $kaSid, UPDATES_KERN_SLEUTEL)['stand'] === 'overslaan') {
+            continue;
+        }
+        $kernAlle[] = ['site_id' => (int) $kaSid, 'domein' => $kaSite['domein'], 'van' => (string) $kaK['joomla_versie'], 'naar' => (string) $kaU['nieuwe_versie']];
+    }
+    ?>
+    <div class="werkbalk" id="kern-knoppen">
+        <?php if ($kernAlle): ?>
+        <button type="button" class="knop knop-actie" onclick="kernAlleBijwerken()">⬆️ Joomla bijwerken op <?php echo count($kernAlle); ?> site(s)</button>
+        <span class="klein">Alle sites met een Joomla-update binnen de huidige hoofdversie, behalve sites die op <em>Overslaan</em> staan. Vijf sites tegelijk.</span>
+        <?php else: ?>
+        <span class="groen">✅ Er staan geen Joomla-updates klaar<?php echo $kernAantalUpdates ? ' die met één knop kunnen (zie de regels hieronder)' : ''; ?>.</span>
+        <?php endif; ?>
+        <script>var KERN_ALLE = <?php echo json_encode($kernAlle); ?>;</script>
+    </div>
+
     <table class="responsive-tabel" id="kern-tabel">
         <tr>
             <th>Website</th>
@@ -1423,10 +1513,10 @@ $kernStandaard = $beleid[0][UPDATES_KERN_SLEUTEL] ?? 'handmatig';
     <div class="werkbalk" id="plugin-knoppen">
         <?php // Alleen een knop als er echt iets te doen is; anders een regel waarom niet. ?>
         <?php if ($sitesTePlaatsen > 0): ?>
-        <button type="button" class="knop knop-blauw" onclick="rolPluginUitOpAlle(false)">🔌 Plugin installeren op <?php echo $sitesTePlaatsen; ?> site(s) zonder plugin</button>
+        <button type="button" class="knop knop-actie" onclick="rolPluginUitOpAlle(false)">🔌 Plugin installeren op <?php echo $sitesTePlaatsen; ?> site(s) zonder plugin</button>
         <?php endif; ?>
         <?php if ($sitesVerouderd > 0): ?>
-        <button type="button" class="knop knop-blauw" onclick="rolPluginUitOpAlle(true)">⬆️ <?php echo $sitesVerouderd; ?> verouderde plugin(s) bijwerken</button>
+        <button type="button" class="knop knop-actie" onclick="rolPluginUitOpAlle(true)">⬆️ <?php echo $sitesVerouderd; ?> verouderde plugin(s) bijwerken</button>
         <?php endif; ?>
         <?php if ($sitesTePlaatsen === 0 && $sitesVerouderd === 0): ?>
         <span class="groen"><strong>✅ <?php echo $sitesZonderFtp ? 'Alle sites waarop dat kan, hebben' : 'Alle sites hebben'; ?> de actuele plugin.</strong></span>
@@ -1469,7 +1559,7 @@ $kernStandaard = $beleid[0][UPDATES_KERN_SLEUTEL] ?? 'handmatig';
             if ($uitgeschakeld) {
                 $status .= '<br><span class="geel" title="' . h(implode(', ', $uitgeschakeld)) . '">⚠️ ' . count($uitgeschakeld)
                     . ' uitgeschakelde updatesite(s): daarvoor vindt Joomla geen updates</span>'
-                    . '<div class="actie-onder"><button type="button" class="knop knop-blauw" onclick="locaties(this, ' . $sid . ', \'inschakelen\')" title="' . h(implode(', ', $uitgeschakeld)) . '">Updatesites inschakelen</button></div>';
+                    . '<div class="actie-onder"><button type="button" class="knop knop-actie" onclick="locaties(this, ' . $sid . ', \'inschakelen\')" title="' . h(implode(', ', $uitgeschakeld)) . '">Updatesites inschakelen</button></div>';
             }
             $siteStand = $beleid[$sid][''] ?? '';
             $isUit     = isset($uitgesloten[$sid]);
@@ -1496,7 +1586,7 @@ $kernStandaard = $beleid[0][UPDATES_KERN_SLEUTEL] ?? 'handmatig';
             <?php if ($isUit): ?>
             <td data-label="Hele site"><span class="klein">-</span></td>
             <td data-label="Actie" class="acties">
-                <button type="button" class="knop knop-klein knop-blauw" onclick="sluitUit(this, <?php echo $sid; ?>, false)" title="Deze site weer laten meedoen met het centraal bijwerken">Weer toelaten</button>
+                <button type="button" class="knop knop-klein knop-actie" onclick="sluitUit(this, <?php echo $sid; ?>, false)" title="Deze site weer laten meedoen met het centraal bijwerken">Weer toelaten</button>
                 <?php if ($pluginGeplaatst): ?>
                 <button type="button" class="knop knop-klein" onclick="verwijderPlugin(this, <?php echo $sid; ?>)" <?php echo empty($site['ftp_host']) ? 'disabled' : ''; ?> title="De plugin van deze site halen (of alleen de sleutel van deze monitor, als een andere monitor hem ook gebruikt)">Plugin verwijderen</button>
                 <?php endif; ?>
@@ -1584,7 +1674,7 @@ $kernStandaard = $beleid[0][UPDATES_KERN_SLEUTEL] ?? 'handmatig';
         <input type="text" id="dialoog-invoer" class="dialoog-invoer" hidden>
         <div class="dialoog-knoppen">
             <button type="button" class="knop" id="dialoog-annuleer">Annuleren</button>
-            <button type="button" class="knop knop-blauw" id="dialoog-ok">OK</button>
+            <button type="button" class="knop knop-actie" id="dialoog-ok">OK</button>
         </div>
     </div>
 </div>
@@ -1701,14 +1791,27 @@ async function slaBeleidOp(select) {
 // ------------------------------------------------------------------
 // Deze uitbreiding zelf bijwerken
 // ------------------------------------------------------------------
-// Rechtsboven staat de versie. Is er op GitHub een nieuwere, dan wordt
+// Rechtsboven, links van de knoppen, staat de versie. Is er op GitHub een nieuwere, dan wordt
 // dat een knop; die werkt de uitbreiding meteen bij.
 var ZELF = null;
+var VERSIE_NU = <?php echo json_encode(UPDATES_UITBREIDING_VERSIE); ?>;
 
 function zelfControle(opnieuw) {
     stuur('zelf_controle', { opnieuw: opnieuw ? 1 : 0 }).then(function (r) {
         var plek = document.getElementById('zelf-versie');
-        if (!plek || !r.succes) {
+        if (!plek) {
+            return;
+        }
+        if (!r.succes) {
+            // Laten zien dat het niet lukte, in plaats van niets te doen.
+            plek.textContent = 'Versie ' + VERSIE_NU + ' ⚠️';
+            plek.title = 'Kon niet nagaan of er een nieuwere versie is: ' + (r.foutmelding || 'onbekende fout') + ' Klik om opnieuw te kijken.';
+            plek.style.cursor = 'pointer';
+            plek.onclick = function () {
+                plek.textContent = 'zoeken…';
+                plek.onclick = null;
+                zelfControle(true);
+            };
             return;
         }
         ZELF = r;
@@ -1724,13 +1827,38 @@ function zelfControle(opnieuw) {
         } else {
             plek.title = 'Versie van de uitbreiding Updates. ' + (r.ok
                 ? 'Dit is de nieuwste versie.'
-                : 'Kon niet nagaan of er een nieuwere versie is: ' + r.fout);
+                : 'Kon niet nagaan of er een nieuwere versie is: ' + r.fout)
+                + ' Klik om nu opnieuw te kijken.';
+            plek.style.cursor = 'pointer';
+            plek.onclick = function () {
+                plek.textContent = 'zoeken…';
+                plek.onclick = null;
+                zelfControle(true);
+            };
+            if (opnieuw) {
+                plek.textContent = 'Versie ' + r.huidig + (r.ok ? ' ✓' : ' ⚠️');
+            }
         }
     });
 }
 
 async function zelfBijwerken(knop) {
-    var r = ZELF || {};
+    // Altijd vers ophalen: dan klopt de lijst met wijzigingen, en weet je
+    // zeker dat de nieuwe versie er nog is.
+    knop.disabled = true;
+    var vers = await stuur('zelf_controle', { opnieuw: 1 });
+    knop.disabled = false;
+    if (!vers.succes || !vers.ok) {
+        await meld('Kon niet nagaan welke versie er op GitHub staat: ' + (vers.foutmelding || vers.fout || 'onbekende fout'));
+        return;
+    }
+    if (!vers.nieuwer) {
+        await meld('Er is geen nieuwere versie; deze versie (' + vers.huidig + ') is de nieuwste.');
+        verversBovenaan();
+        return;
+    }
+    ZELF = vers;
+    var r = ZELF;
     var tekst = 'De uitbreiding Updates bijwerken van versie ' + r.huidig + ' naar ' + r.nieuwste + '?'
         + (r.wijzigingen && r.wijzigingen.length ? '\n\nWat er nieuw is:\n• ' + r.wijzigingen.join('\n• ') : '')
         + '\n\nDe huidige versie wordt eerst bewaard als uitbreidingen/updates-vorige-versie.zip. Je instellingen en geschiedenis blijven gewoon bestaan.';
@@ -2073,6 +2201,9 @@ async function kernBijwerken(knop, siteId, doel, info) {
     zetResultaat(rij, '<span class="klein">⏳ Joomla wordt bijgewerkt; dat kan enkele minuten duren…</span>');
     var r = await stuur('kern_bijwerken', { site_id: siteId, doel: doel, versie: info.naar });
     zetResultaat(rij, resultaatHtml(r.resultaat ? r : { resultaat: 'mislukt', bericht: r.foutmelding }));
+    if (r.resultaat === 'succes' || r.resultaat === 'onbekend') {
+        herscanEen(siteId, rij ? rij.querySelector('.resultaat') : null, true);
+    }
     if (r.resultaat !== 'succes') {
         knop.disabled = false;
         return;
@@ -2147,7 +2278,9 @@ function slaInstellingenOp() {
     stuur('instellingen', {
         anderen_toestaan: document.getElementById('inst-anderen').checked ? '1' : '',
         mail: document.getElementById('inst-mail').checked ? '1' : '',
+        mail_handmatig: document.getElementById('inst-mail-handmatig').checked ? '1' : '',
         snapshot: document.getElementById('inst-snapshot').checked ? '1' : '',
+        delen: document.getElementById('inst-delen').checked ? '1' : '',
         admintools: document.getElementById('inst-admintools').checked ? '1' : '',
         kern_hoofdversie: document.getElementById('inst-kern-hoofdversie').checked ? '1' : '',
         venster_van: document.getElementById('inst-van').value,
@@ -2174,6 +2307,9 @@ async function installeerEen(knop, siteId, extensionId, kernInfo) {
         zetResultaat(rij, resultaatHtml(r.resultaat ? r : { resultaat: 'mislukt', bericht: r.foutmelding }));
         if (r.resultaat !== 'succes') {
             knop.disabled = false;
+        }
+        if (r.resultaat === 'succes' || r.resultaat === 'onbekend') {
+            herscanEen(siteId, rij ? rij.querySelector('.resultaat') : null, !!kernInfo);
         }
     });
 }
@@ -2271,6 +2407,8 @@ async function zetTerug(knop, geschiedenisId, omschrijving) {
         status.innerHTML = r.succes ? '<span class="groen">✅ ' + escape(r.bericht) + '</span>' : '<span class="rood">❌ ' + escape(r.foutmelding) + '</span>';
         if (!r.succes) {
             knop.disabled = false;
+        } else if (r.site_id) {
+            herscanEen(r.site_id, cel, false);
         }
     });
 }
@@ -2330,21 +2468,142 @@ function voerUitPerSite(taken, tegelijk, uitvoerder) {
 
 // Toont het voortgangsblok, met bovenaan in één regel wat het aan het doen
 // is (kop) en daaronder de details (titel).
-function toonVoortgang(kop, titel) {
+// totaal: hoeveel regels er komen (voor de teller); zonder totaal telt
+// de teller de regels in de lijst.
+var VOORTGANG = { actief: false, klaar: false, volgen: true, totaal: 0 };
+
+function toonVoortgang(kop, titel, totaal) {
     document.getElementById('voortgang').style.display = 'block';
-    document.getElementById('voortgang-kop').textContent = kop;
+    document.getElementById('voortgang-kop-tekst').textContent = kop;
     document.getElementById('voortgang-titel').textContent = titel;
     document.getElementById('voortgang-lijst').innerHTML = '';
     document.getElementById('voortgang-slot').innerHTML = '';
-    window.scrollTo({ top: document.getElementById('voortgang').offsetTop - 10, behavior: 'smooth' });
+    VOORTGANG = { actief: true, klaar: false, volgen: true, totaal: totaal || 0 };
+    voortgangScroll(document.getElementById('voortgang').getBoundingClientRect().top + window.scrollY - 10);
+    voortgangBijwerken();
 }
 
-function voortgangRegel(html) {
-    var li = document.createElement('li');
+// Zet alle regels alvast klaar als "wacht op zijn beurt", zodat je ziet
+// welke sites nog moeten komen. lijst: [{ sleutel, html }].
+function voortgangWachtrij(lijst) {
+    var ol = document.getElementById('voortgang-lijst');
+    lijst.forEach(function (r) {
+        var li = document.createElement('li');
+        li.className = 'wacht';
+        li.dataset.sleutel = String(r.sleutel);
+        li.innerHTML = '🕐 ' + r.html + ' <span class="klein">(wacht op zijn beurt)</span>';
+        ol.appendChild(li);
+    });
+    voortgangBijwerken();
+}
+
+// Een regel die nu begint. Staat hij al in de wachtrij, dan wordt die
+// regel gebruikt; anders komt er een nieuwe onderaan.
+function voortgangRegel(html, sleutel) {
+    var li = sleutel !== undefined
+        ? document.querySelector('#voortgang-lijst li[data-sleutel="' + CSS.escape(String(sleutel)) + '"]')
+        : null;
+    if (!li) {
+        li = document.createElement('li');
+        document.getElementById('voortgang-lijst').appendChild(li);
+    }
+    li.classList.remove('wacht');
     li.innerHTML = html;
-    document.getElementById('voortgang-lijst').appendChild(li);
+    voortgangBijwerken();
     return li;
 }
+
+function voortgangScroll(top) {
+    window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+}
+
+// Teller, meescrollen en de zwevende melding bijwerken.
+function voortgangBijwerken() {
+    if (!VOORTGANG.actief) {
+        return;
+    }
+    var items = Array.prototype.slice.call(document.querySelectorAll('#voortgang-lijst li'));
+    var wacht = items.filter(function (li) { return li.classList.contains('wacht'); }).length;
+    var bezig = items.filter(function (li) { return !li.classList.contains('wacht') && li.textContent.trim().indexOf('⏳') === 0; }).length;
+    var totaal = Math.max(VOORTGANG.totaal, items.length);
+    var klaar = items.length - wacht - bezig;
+    var teller = VOORTGANG.klaar ? '' : '(' + klaar + ' van ' + totaal + ' klaar' + (bezig ? ', ' + bezig + ' bezig' : '') + ')';
+    document.getElementById('voortgang-teller').textContent = teller;
+
+    // Meescrollen: de eerste regel die nog bezig is (of anders de eerste
+    // die nog moet komen) blijft op een derde van het scherm, met de
+    // wachtrij eronder. Scrollt de gebruiker zelf, dan stopt dat.
+    if (VOORTGANG.volgen && !VOORTGANG.klaar) {
+        var doel = items.filter(function (li) { return !li.classList.contains('wacht') && li.textContent.trim().indexOf('⏳') === 0; })[0]
+            || items.filter(function (li) { return li.classList.contains('wacht'); })[0];
+        if (doel) {
+            var r = doel.getBoundingClientRect();
+            var gewenst = window.innerHeight / 3;
+            if (Math.abs(r.top - gewenst) > 60) {
+                voortgangScroll(r.top + window.scrollY - gewenst);
+            }
+        }
+    }
+    voortgangZweef();
+}
+
+// Onderaan in beeld: zichtbaar zolang het einde van het blok buiten beeld is.
+function voortgangZweef() {
+    var zweef = document.getElementById('voortgang-zweef');
+    if (!VOORTGANG.actief) {
+        zweef.style.display = 'none';
+        return;
+    }
+    var slot = document.getElementById('voortgang-slot');
+    var blok = document.getElementById('voortgang');
+    var onderkant = (VOORTGANG.klaar ? slot : blok).getBoundingClientRect().bottom;
+    var inBeeld = onderkant <= window.innerHeight - 10 && blok.getBoundingClientRect().top < window.innerHeight;
+    if (VOORTGANG.klaar) {
+        zweef.className = 'klaar';
+        zweef.textContent = '✅ Klaar - naar de uitkomst ↓';
+    } else {
+        zweef.className = '';
+        zweef.textContent = '⏳ ' + document.getElementById('voortgang-kop-tekst').textContent.replace(/^⏳\s*/, '')
+            + ' ' + document.getElementById('voortgang-teller').textContent
+            + (VOORTGANG.volgen ? '' : ' - volgen ↓');
+    }
+    zweef.style.display = inBeeld && (VOORTGANG.volgen || VOORTGANG.klaar) ? 'none' : 'block';
+}
+
+function voortgangNaarBeeld() {
+    if (VOORTGANG.klaar) {
+        var knop = document.querySelector('#voortgang-slot .voortgang-knop');
+        if (knop) {
+            knop.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        return;
+    }
+    VOORTGANG.volgen = true;
+    voortgangBijwerken();
+}
+
+// Zelf scrollen (wiel, vinger, toetsen) zet het meescrollen uit; de
+// zwevende melding brengt je terug.
+['wheel', 'touchmove', 'keydown'].forEach(function (soort) {
+    window.addEventListener(soort, function (e) {
+        if (VOORTGANG.actief && !VOORTGANG.klaar && (soort !== 'keydown' || /^(Arrow|Page|Home|End| )/.test(e.key))) {
+            VOORTGANG.volgen = false;
+            voortgangZweef();
+        }
+    }, { passive: true });
+});
+window.addEventListener('scroll', voortgangZweef, { passive: true });
+// Elke regel die klaar is (ook buiten voortgangRegel om) werkt de teller bij.
+(function () {
+    var gepland = false;
+    new MutationObserver(function () {
+        if (!gepland) {
+            gepland = true;
+            requestAnimationFrame(function () { gepland = false; voortgangBijwerken(); });
+        }
+    }).observe(document.getElementById('voortgang-lijst'), { childList: true, subtree: true, characterData: true });
+})();
+window.addEventListener('resize', voortgangZweef);
 
 // Ververst de pagina en begint weer helemaal bovenaan. Een gewone reload
 // onthoudt de scrollpositie; die zetten we eerst op 0 en we vragen de
@@ -2358,23 +2617,26 @@ function verversBovenaan() {
 }
 
 function voortgangKop(kop) {
-    document.getElementById('voortgang-kop').textContent = kop;
+    document.getElementById('voortgang-kop-tekst').textContent = kop;
 }
 
 // Afronding onderaan het blok: de uitkomst, en daaronder een duidelijke knop.
 function voortgangKlaar(html) {
     var slot = document.getElementById('voortgang-slot');
-    // Na afloop de afronding (uitkomst en knop) in beeld brengen.
+    slot.innerHTML = '<div class="voortgang-melding">' + (html || 'Klaar.') + '</div>'
+        + '<div class="voortgang-knop"><button type="button" class="knop knop-actie" onclick="verversBovenaan()">🔄 Pagina verversen</button></div>';
+    VOORTGANG.klaar = true;
+    voortgangBijwerken();
+    // Na afloop de afronding (uitkomst en knop) midden in beeld brengen,
+    // ruim boven de onderrand van het scherm.
     setTimeout(function () {
         var knop = slot.querySelector('.voortgang-knop');
         var r = knop ? knop.getBoundingClientRect() : null;
-        // Alleen scrollen als de knop niet helemaal in beeld is.
-        if (r && (r.top < 0 || r.bottom > window.innerHeight)) {
+        if (r && (r.top < 0 || r.bottom > window.innerHeight - 80)) {
             knop.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
+        setTimeout(voortgangZweef, 700);
     }, 50);
-    slot.innerHTML = '<div class="voortgang-melding">' + (html || 'Klaar.') + '</div>'
-        + '<div class="voortgang-knop"><button type="button" class="knop knop-blauw" onclick="verversBovenaan()">🔄 Pagina verversen</button></div>';
 }
 
 // soort 'scan': alleen de sites waar de laatste scan van de monitor
@@ -2395,11 +2657,12 @@ function haalAllesOp(soort) {
     }
     document.querySelectorAll('.knop-ophalen').forEach(function (k) { k.disabled = true; });
     toonVoortgang('⏳ Updates worden opgehaald', 'Joomla zoekt op ' + SITES_MET_PLUGIN.length + ' site(s)'
-        + (soort === 'scan' ? ' waar de scan verouderde extensies vond' : ' met de plugin') + ' opnieuw naar updates…');
+        + (soort === 'scan' ? ' waar de scan verouderde extensies vond' : ' met de plugin') + ' opnieuw naar updates…', SITES_MET_PLUGIN.length);
     var taken = SITES_MET_PLUGIN.map(function (id) { return { site_id: id }; });
+    voortgangWachtrij(taken.map(function (t) { return { sleutel: t.site_id, html: escape(SITE_NAMEN[t.site_id]) }; }));
     var fouten = 0;
-    voerUitPerSite(taken, 4, function (t) {
-        var li = voortgangRegel('⏳ ' + escape(SITE_NAMEN[t.site_id]));
+    voerUitPerSite(taken, 6, function (t) {
+        var li = voortgangRegel('⏳ ' + escape(SITE_NAMEN[t.site_id]), t.site_id);
         return stuur('ophalen', { site_id: t.site_id }).then(function (r) {
             if (!r.succes) {
                 fouten++;
@@ -2435,16 +2698,21 @@ function voerAllesUit() {
         }
 
         document.getElementById('knop-alles').disabled = true;
-        toonVoortgang('⏳ Updates worden geïnstalleerd', r.taken.length + ' update(s), per site één tegelijk…');
+        toonVoortgang('⏳ Updates worden geïnstalleerd', r.taken.length + ' update(s): vijf sites tegelijk, per site één update tegelijk en Joomla zelf eerst…', r.taken.length);
+        voortgangWachtrij(r.taken.map(function (t) {
+            return { sleutel: t.site_id + '-' + t.extension_id, html: escape(t.domein) + ' - ' + escape(t.naam) + ' ' + escape(t.van) + ' → ' + escape(t.naar) };
+        }));
         var runId = r.run_id;
         var tel = { succes: 0, mislukt: 0, onbekend: 0, overgeslagen: 0 };
+        var herscan = { sites: [], kern: false };
 
-        voerUitPerSite(r.taken, 3, function (t) {
+        voerUitPerSite(r.taken, 5, function (t) {
             var label = escape(t.domein) + ' - ' + escape(t.naam) + ' ' + escape(t.van) + ' → ' + escape(t.naar);
-            var li = voortgangRegel('⏳ ' + label);
+            var li = voortgangRegel('⏳ ' + label, t.site_id + '-' + t.extension_id);
             return stuur('installeer', { site_id: t.site_id, extension_id: t.extension_id, run_id: runId, bron: 'alles' }).then(function (a) {
                 var res = a.resultaat || 'mislukt';
                 tel[res] = (tel[res] || 0) + 1;
+                herscanOnthoud(herscan, t.site_id, res, t.kern || t.extension_id <= 0);
                 li.innerHTML = label + ': ' + resultaatHtml(a.resultaat ? a : { resultaat: 'mislukt', bericht: a.foutmelding });
                 var rij = document.getElementById('rij-' + t.site_id + '-' + t.extension_id);
                 zetResultaat(rij, resultaatHtml(a.resultaat ? a : { resultaat: 'mislukt', bericht: a.foutmelding }));
@@ -2453,14 +2721,254 @@ function voerAllesUit() {
                 }
             });
         }).then(function () {
-            voortgangKop(tel.mislukt || tel.onbekend
-                ? (tel.succes ? '⚠️ Updates geïnstalleerd, met problemen' : '❌ Updates installeren mislukt')
-                : '✅ Updates geïnstalleerd');
             verversDelen(['updates-lijst', 'knop-alles', 'geschiedenis-blok']);
             return stuur('afronden', { run_id: runId });
         }).then(function (m) {
-            voortgangKlaar(tel.succes + ' bijgewerkt, ' + tel.mislukt + ' mislukt, ' + tel.onbekend + ' onbekend, ' + tel.overgeslagen + ' overgeslagen.'
-                + (m && m.bericht ? ' <span class="klein">' + escape(m.bericht) + '</span>' : ''));
+            var uitkomst = tel.succes + ' bijgewerkt, ' + tel.mislukt + ' mislukt, ' + tel.onbekend + ' onbekend, ' + tel.overgeslagen + ' overgeslagen.'
+                + (m && m.bericht ? ' <span class="klein">' + escape(m.bericht) + '</span>' : '');
+            return herscanNaRonde(herscan).then(function (extra) {
+                voortgangKop(tel.mislukt || tel.onbekend
+                    ? (tel.succes ? '⚠️ Updates geïnstalleerd, met problemen' : '❌ Updates installeren mislukt')
+                    : '✅ Updates geïnstalleerd');
+                voortgangKlaar(uitkomst + extra);
+            });
+        });
+    });
+}
+
+// ------------------------------------------------------------------
+// Na het bijwerken: de monitor de bijgewerkte sites opnieuw laten scannen
+// ------------------------------------------------------------------
+// De overzichtspagina van de monitor toont de versies uit de laatste scan.
+// Na een geslaagde update scant de monitor daarom alleen de bijgewerkte
+// sites opnieuw (dezelfde stappen als "Herscan alleen deze website"), zodat
+// je daar meteen de nieuwe versies ziet. De stappen lopen via
+// updates_actie.php; die roept de monitor aan met de cron-code.
+var HERSCAN_BEZIG = 0;
+
+// Waarschuwen als je de pagina verlaat terwijl er nog sites worden gescand.
+window.addEventListener('beforeunload', function (e) {
+    if (HERSCAN_BEZIG > 0) {
+        e.preventDefault();
+        e.returnValue = '';
+    }
+});
+
+// Onthoudt tijdens een ronde welke sites (misschien) zijn bijgewerkt.
+function herscanOnthoud(herscan, siteId, resultaat, kern) {
+    if (resultaat !== 'succes' && resultaat !== 'onbekend') {
+        return;
+    }
+    if (herscan.sites.indexOf(siteId) === -1) {
+        herscan.sites.push(siteId);
+    }
+    if (kern) {
+        herscan.kern = true;
+    }
+}
+
+// Eén site opnieuw laten scannen. melding(tekst) krijgt de tussenstand.
+// Uitkomst: { ok: bool, tekst: string }.
+function herscanSite(siteId, melding) {
+    HERSCAN_BEZIG++;
+    melding('scan starten…');
+    return stuur('herscan_start', { site_id: siteId }).then(function (s) {
+        if (!s.succes) {
+            return { ok: false, tekst: s.foutmelding || 'De scan kon niet worden gestart.' };
+        }
+        var max = s.wachten || 120;
+        var begin = Date.now();
+        return new Promise(function (klaar) {
+            (function kijk() {
+                var verstreken = Math.round((Date.now() - begin) / 1000);
+                melding('wachten op het scanresultaat (' + verstreken + ' s)…');
+                stuur('herscan_status', { site_id: siteId, basis: s.basis }).then(function (st) {
+                    if (st.succes && st.aangekomen) {
+                        klaar(true);
+                    } else if (Date.now() - begin >= max * 1000) {
+                        klaar(false);
+                    } else {
+                        setTimeout(kijk, 3000);
+                    }
+                });
+            })();
+        }).then(function (aangekomen) {
+            if (!aangekomen) {
+                return { ok: false, tekst: 'binnen ' + max + ' seconden geen scanresultaat ontvangen. De volgende scan van de monitor werkt deze site alsnog bij.' };
+            }
+            melding('versies bijwerken…');
+            return stuur('herscan_afronden', { site_id: siteId }).then(function (a) {
+                return a.succes
+                    ? { ok: true, tekst: 'opnieuw gescand, de monitor toont nu de nieuwe versies.' }
+                    : { ok: false, tekst: a.foutmelding || 'Bijwerken in de monitor mislukt.' };
+            });
+        });
+    }).then(function (uitkomst) {
+        HERSCAN_BEZIG--;
+        return uitkomst;
+    });
+}
+
+// Na een ronde (alle updates, of Joomla op alle sites): de bijgewerkte
+// sites opnieuw scannen, met regels in het voortgangsblok. Geeft een
+// stukje tekst voor de afronding terug.
+function herscanNaRonde(herscan) {
+    if (!herscan.sites.length) {
+        return Promise.resolve('');
+    }
+    voortgangKop('⏳ De monitor scant de bijgewerkte sites opnieuw');
+    VOORTGANG.totaal = Math.max(VOORTGANG.totaal, document.querySelectorAll('#voortgang-lijst li').length) + herscan.sites.length + (herscan.kern ? 1 : 0);
+    var taken = herscan.sites.map(function (id) { return { site_id: id }; });
+    voortgangWachtrij(taken.map(function (t) {
+        return { sleutel: 'herscan-' + t.site_id, html: '🔍 ' + escape(SITE_NAMEN[t.site_id] || ('site ' + t.site_id)) + ': opnieuw scannen in de monitor' };
+    }));
+    var gelukt = 0;
+    return voerUitPerSite(taken, <?php echo (int) UPDATES_HERSCAN_TEGELIJK; ?>, function (t) {
+        var naam = '🔍 ' + escape(SITE_NAMEN[t.site_id] || ('site ' + t.site_id));
+        var li = voortgangRegel('⏳ ' + naam + ': opnieuw scannen…', 'herscan-' + t.site_id);
+        return herscanSite(t.site_id, function (tekst) {
+            li.innerHTML = '⏳ ' + naam + ': ' + escape(tekst);
+        }).then(function (u) {
+            if (u.ok) {
+                gelukt++;
+            }
+            li.innerHTML = naam + ': ' + (u.ok ? '<span class="groen">✅ ' : '<span class="geel">⚠️ ') + escape(u.tekst) + '</span>';
+        });
+    }).then(function () {
+        if (!herscan.kern || !gelukt) {
+            return;
+        }
+        var li = voortgangRegel('⏳ 🔍 Kernbestanden opnieuw vergelijken met het officiële Joomla-pakket…');
+        HERSCAN_BEZIG++;
+        return stuur('herscan_kern', {}).then(function (k) {
+            HERSCAN_BEZIG--;
+            li.innerHTML = '🔍 Kernbestanden: ' + (k.succes
+                ? '<span class="groen">✅ opnieuw vergeleken met het officiële Joomla-pakket.</span>'
+                : '<span class="geel">⚠️ ' + escape(k.foutmelding) + '</span>');
+        });
+    }).then(function () {
+        var n = herscan.sites.length;
+        return '<br>' + (gelukt === n
+            ? '<span class="groen">🔍 De monitor heeft ' + (n === 1 ? 'de bijgewerkte site' : 'alle ' + n + ' bijgewerkte sites') + ' opnieuw gescand.</span>'
+            : '<span class="geel">🔍 De monitor heeft ' + gelukt + ' van de ' + n + ' bijgewerkte sites opnieuw gescand; de rest werkt de volgende scan bij.</span>');
+    });
+}
+
+// Na een losse update, Joomla-update of terugzetting: deze ene site opnieuw
+// scannen. Een paar seconden wachten, zodat meerdere losse updates op
+// dezelfde site samen één scan worden. plek: de cel waarin de stand komt.
+var HERSCAN_EEN = {};
+
+function herscanEen(siteId, plek, kern) {
+    siteId = parseInt(siteId, 10);
+    if (!siteId) {
+        return;
+    }
+    var s = HERSCAN_EEN[siteId] || (HERSCAN_EEN[siteId] = { timer: null, plekken: [], kern: false, bezig: false, opnieuw: false });
+    if (plek && s.plekken.indexOf(plek) === -1) {
+        s.plekken.push(plek);
+    }
+    s.kern = s.kern || !!kern;
+    if (s.bezig) {
+        // Er loopt al een scan; daarna nog één keer, voor deze update.
+        s.opnieuw = true;
+        return;
+    }
+    herscanToonEen(s, '<span class="klein">🕐 De monitor scant deze site zo opnieuw…</span>');
+    clearTimeout(s.timer);
+    s.timer = setTimeout(function () { herscanVoerEenUit(siteId); }, 4000);
+}
+
+function herscanToonEen(s, html) {
+    s.plekken.forEach(function (plek) {
+        var regel = plek.querySelector('.herscan-regel');
+        if (!regel) {
+            regel = document.createElement('div');
+            regel.className = 'herscan-regel';
+            plek.appendChild(regel);
+        }
+        regel.innerHTML = html;
+    });
+}
+
+function herscanVoerEenUit(siteId) {
+    var s = HERSCAN_EEN[siteId];
+    var kern = s.kern;
+    s.bezig = true;
+    s.kern = false;
+    herscanSite(siteId, function (tekst) {
+        herscanToonEen(s, '<span class="klein">⏳ 🔍 Monitor: ' + escape(tekst) + '</span>');
+    }).then(function (u) {
+        if (!u.ok || !kern) {
+            return u;
+        }
+        herscanToonEen(s, '<span class="klein">⏳ 🔍 Monitor: kernbestanden vergelijken…</span>');
+        HERSCAN_BEZIG++;
+        return stuur('herscan_kern', {}).then(function (k) {
+            HERSCAN_BEZIG--;
+            return k.succes ? u : { ok: true, tekst: u.tekst + ' ⚠️ ' + (k.foutmelding || '') };
+        });
+    }).then(function (u) {
+        herscanToonEen(s, (u.ok ? '<span class="groen">🔍 ' : '<span class="geel">⚠️ 🔍 ') + 'Monitor: ' + escape(u.tekst) + '</span>');
+        s.bezig = false;
+        if (s.opnieuw) {
+            s.opnieuw = false;
+            herscanEen(siteId, null, false);
+        }
+    });
+}
+
+// Joomla bijwerken op alle sites uit KERN_ALLE (tabblad Joomla).
+async function kernAlleBijwerken() {
+    var taken = (typeof KERN_ALLE !== 'undefined' ? KERN_ALLE : []).slice();
+    if (!taken.length) {
+        await meld('Er staan geen Joomla-updates klaar.');
+        return;
+    }
+    var lijst = taken.slice(0, 25).map(function (t) { return '• ' + t.domein + ': ' + t.van + ' → ' + t.naar; }).join('\n');
+    if (taken.length > 25) {
+        lijst += '\n… en nog ' + (taken.length - 25);
+    }
+    if (!await bevestig('Joomla bijwerken op ' + taken.length + ' site(s)?\n\n' + lijst + '\n\n' + KERN_WAARSCHUWING, 'Akkoord, Joomla bijwerken')) {
+        return;
+    }
+    var knop = document.querySelector('#kern-knoppen .knop');
+    if (knop) {
+        knop.disabled = true;
+    }
+    var runId = Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(8)), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+    toonVoortgang('⏳ Joomla wordt bijgewerkt', 'Joomla bijwerken op ' + taken.length + ' site(s), vijf tegelijk…', taken.length);
+    voortgangWachtrij(taken.map(function (t) { return { sleutel: t.site_id, html: escape(t.domein) + ': ' + escape(t.van) + ' → ' + escape(t.naar) }; }));
+    var tel = { succes: 0, mislukt: 0, onbekend: 0, overgeslagen: 0 };
+    var herscan = { sites: [], kern: false };
+    voerUitPerSite(taken, 5, function (t) {
+        var label = escape(t.domein) + ': ' + escape(t.van) + ' → ' + escape(t.naar);
+        var li = voortgangRegel('⏳ ' + label, t.site_id);
+        return stuur('installeer', { site_id: t.site_id, extension_id: -1, run_id: runId, bron: 'alles' }).then(function (a) {
+            var res = a.resultaat || 'mislukt';
+            tel[res] = (tel[res] || 0) + 1;
+            herscanOnthoud(herscan, t.site_id, res, true);
+            var html = resultaatHtml(a.resultaat ? a : { resultaat: 'mislukt', bericht: a.foutmelding });
+            li.innerHTML = label + ': ' + html;
+            var rij = document.getElementById('kern-' + t.site_id);
+            if (rij) {
+                rij.querySelector('.resultaat').innerHTML = html;
+                if (res === 'succes') {
+                    rij.querySelectorAll('.acties button').forEach(function (k) { k.disabled = true; });
+                }
+            }
+        });
+    }).then(function () {
+        verversDelen(['updates-lijst', 'knop-alles', 'geschiedenis-blok']);
+        return stuur('afronden', { run_id: runId });
+    }).then(function (m) {
+        var uitkomst = tel.succes + ' bijgewerkt, ' + tel.mislukt + ' mislukt, ' + tel.onbekend + ' onbekend, ' + tel.overgeslagen + ' overgeslagen.'
+            + (m && m.bericht ? ' <span class="klein">' + escape(m.bericht) + '</span>' : '');
+        return herscanNaRonde(herscan).then(function (extra) {
+            voortgangKop(tel.mislukt || tel.onbekend
+                ? (tel.succes ? '⚠️ Joomla bijgewerkt, met problemen' : '❌ Joomla bijwerken mislukt')
+                : '✅ Joomla bijgewerkt');
+            voortgangKlaar(uitkomst + extra);
         });
     });
 }
@@ -2481,12 +2989,13 @@ async function rolPluginUitOpAlle(alleenVerouderd) {
     if (!await bevestig('De plugin ' + (alleenVerouderd ? 'bijwerken' : 'installeren') + ' op ' + rijen.length + ' site(s)?')) {
         return;
     }
-    toonVoortgang('⏳ Plugin wordt geplaatst', 'De plugin ' + (alleenVerouderd ? 'bijwerken' : 'installeren') + ' op ' + rijen.length + ' site(s)…');
+    toonVoortgang('⏳ Plugin wordt geplaatst', 'De plugin ' + (alleenVerouderd ? 'bijwerken' : 'installeren') + ' op ' + rijen.length + ' site(s)…', rijen.length);
     var taken = rijen.map(function (rij) { return { site_id: parseInt(rij.dataset.site, 10) }; });
+    voortgangWachtrij(taken.map(function (t) { return { sleutel: t.site_id, html: escape(SITE_NAMEN[t.site_id]) }; }));
     var gelukt = 0;
     var mislukt = 0;
     voerUitPerSite(taken, 3, function (t) {
-        var li = voortgangRegel('⏳ ' + escape(SITE_NAMEN[t.site_id]));
+        var li = voortgangRegel('⏳ ' + escape(SITE_NAMEN[t.site_id]), t.site_id);
         return stuur('plugin', { site_id: t.site_id }).then(function (r) {
             if (r.succes) {
                 gelukt++;

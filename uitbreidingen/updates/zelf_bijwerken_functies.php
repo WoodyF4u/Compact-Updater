@@ -6,7 +6,7 @@
 // In de repository staat uitbreiding.json met de nieuwste versie, de
 // downloadlink van uitbreiding-updates.zip bij de release en de sha256 van
 // die zip. De pagina vraagt dat bestand op (hooguit eens per 6 uur, de
-// uitkomst wordt bewaard) en toont rechtsboven de versie, of een knop als
+// uitkomst wordt bewaard) en toont naast de titel de versie, of een knop als
 // er een nieuwere is. Bij het bijwerken:
 //   1. uitbreiding.json opnieuw ophalen en de nieuwe versie controleren;
 //   2. nagaan of de monitor zijn eigen bestanden mag wijzigen;
@@ -112,8 +112,21 @@ function updatesZelfControle(PDO $pdo, bool $opnieuw = false): array
         $m = $bewaard;
     } else {
         $m = updatesZelfManifest();
-        $m['tijd'] = time();
-        slaInstellingOp($pdo, 'updates_zelf_controle', json_encode($m));
+        // Alleen het kleine deel bewaren: een instelling is hooguit 500
+        // tekens. De lijst met wijzigingen wordt bij het bijwerken opnieuw
+        // opgehaald. Lukt bewaren niet, dan is dat geen ramp.
+        $kort = [
+            'ok'     => !empty($m['ok']),
+            'fout'   => mb_substr((string) ($m['fout'] ?? ''), 0, 200),
+            'versie' => (string) ($m['versie'] ?? ''),
+            'datum'  => (string) ($m['datum'] ?? ''),
+            'tijd'   => time(),
+        ];
+        try {
+            slaInstellingOp($pdo, 'updates_zelf_controle', json_encode($kort));
+        } catch (Throwable $e) {
+            // Volgende keer gewoon opnieuw kijken.
+        }
     }
     $huidig = UPDATES_UITBREIDING_VERSIE;
 

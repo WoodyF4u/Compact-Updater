@@ -18,10 +18,20 @@
  * kennen. Verzoeken zijn maar 5 minuten geldig en elke "nonce" mag maar één
  * keer gebruikt worden.
  *
- * Bewust NIET mogelijk: een pakket van een opgegeven URL installeren. Alleen
- * updates die Joomla zelf heeft gevonden: voor extensies die al op de site
- * staan, en voor Joomla zelf uit de updatebron van Joomla (met controle van
- * de controlesom van het pakket).
+ * Bewust NIET mogelijk: een pakket van een opgegeven URL installeren, of een
+ * nieuwe extensie installeren. Wel:
+ *  - updates die Joomla zelf heeft gevonden, voor extensies die al op de
+ *    site staan, en voor Joomla zelf uit de updatebron van Joomla (met
+ *    controle van de controlesom van het pakket);
+ *  - sinds 2.2.0 "gedeelde updates": kan een site een update niet zelf
+ *    downloaden (bijv. omdat de server van de maker vanaf die hosting niet
+ *    bereikbaar is), dan laat de monitor een andere site waar Joomla de
+ *    update wél vond het pakket downloaden ("pakket_maken", "pakket_lezen",
+ *    "pakket_opruimen"), en brengt het naar deze site ("pakket_ontvangen",
+ *    "installeer_pakket"). Hier wordt het alleen geïnstalleerd als het een
+ *    nieuwere versie is van een extensie die al op deze site staat (zelfde
+ *    type, element, map en client volgens het manifest in het pakket), en
+ *    als dat in de instellingen van de plugin niet is uitgezet.
  *
  * Bereikbaar via: index.php?option=com_ajax&plugin=compactupdater&group=system&format=raw
  */
@@ -33,7 +43,9 @@ namespace CompactWeb\Plugin\System\Compactupdater\Extension;
 use Joomla\CMS\Component\ComponentHelper;
 use Joomla\CMS\Extension\ExtensionHelper;
 use Joomla\CMS\Factory;
+use Joomla\CMS\Installer\Installer;
 use Joomla\CMS\Installer\InstallerHelper;
+use Joomla\CMS\Plugin\PluginHelper;
 use Joomla\CMS\Version;
 use Joomla\Filesystem\Folder;
 use Joomla\CMS\Plugin\CMSPlugin;
@@ -45,7 +57,13 @@ use Joomla\Event\SubscriberInterface;
 
 final class Compactupdater extends CMSPlugin implements SubscriberInterface
 {
-    const PLUGIN_VERSIE = '2.1.0';
+    const PLUGIN_VERSIE = '2.2.0';
+
+    /** Grootte van één stuk bij het doorgeven van een pakket (bytes). */
+    const PAKKET_STUK = 1048576;
+
+    /** Grootste pakket dat de plugin doorgeeft of aanneemt (bytes). */
+    const PAKKET_MAX = 209715200;
     const PROTOCOL      = 1;
 
     /** Hoe lang (seconden) een ondertekend verzoek geldig is. */
@@ -115,6 +133,41 @@ final class Compactupdater extends CMSPlugin implements SubscriberInterface
                 case 'locaties':
                     $antwoord = $this->actieLocaties((string) ($gegevens['modus'] ?? ''));
                     break;
+                case 'pakket_maken':
+                    $antwoord = $this->actiePakketMaken(
+                        (int) ($gegevens['extension_id'] ?? 0),
+                        (string) ($gegevens['verwachte_versie'] ?? '')
+                    );
+                    break;
+                case 'pakket_lezen':
+                    $antwoord = $this->actiePakketLezen(
+                        (string) ($gegevens['pakket'] ?? ''),
+                        (int) ($gegevens['offset'] ?? 0),
+                        (int) ($gegevens['lengte'] ?? self::PAKKET_STUK)
+                    );
+                    break;
+                case 'pakket_opruimen':
+                    $antwoord = $this->actiePakketOpruimen((string) ($gegevens['pakket'] ?? ''));
+                    break;
+                case 'pakket_ontvangen':
+                    $antwoord = $this->actiePakketOntvangen(
+                        (string) ($gegevens['pakket'] ?? ''),
+                        (string) ($gegevens['formaat'] ?? ''),
+                        (int) ($gegevens['offset'] ?? 0),
+                        (string) ($gegevens['data'] ?? '')
+                    );
+                    break;
+                case 'installeer_pakket':
+                    $antwoord = $this->actieInstalleerPakket(
+                        (int) ($gegevens['extension_id'] ?? 0),
+                        (string) ($gegevens['pakket'] ?? ''),
+                        (string) ($gegevens['formaat'] ?? ''),
+                        (string) ($gegevens['sha256'] ?? ''),
+                        (string) ($gegevens['verwachte_versie'] ?? ''),
+                        !empty($gegevens['snapshot']),
+                        max(10, (int) ($gegevens['snapshot_max_mb'] ?? 1000))
+                    );
+                    break;
                 default:
                     $antwoord = ['succes' => false, 'status' => 'onbekende_actie', 'bericht' => 'Onbekende actie.'];
             }
@@ -147,6 +200,7 @@ final class Compactupdater extends CMSPlugin implements SubscriberInterface
             'bezig'         => $this->isBezig(),
             'ip_monitor'    => $this->ipVanMonitor(),
             'snapshots'     => class_exists('ZipArchive'),
+            'pakketten'     => $this->pakkettenToegestaan(),
             // Een kernupdate die gekopieerd is maar nog niet afgerond: de
             // monitor kan hem dan alsnog afronden (zie actieKernAfronden()).
             'kern_status'   => array_intersect_key($this->leesKernStatus(), ['fase' => 1, 'van' => 1, 'naar' => 1]),
@@ -241,7 +295,52 @@ final class Compactupdater extends CMSPlugin implements SubscriberInterface
             'plugin_versie'           => self::PLUGIN_VERSIE,
             'toestaan'                => $this->updatesToegestaan(),
             'kern'                    => $this->kernInfo($vers, $kernVolgende),
+            'extensies'               => $this->extensieLijst(),
+            'pakketten'               => $this->pakkettenToegestaan(),
         ];
+    }
+
+    /**
+     * Alle extensies op de site die niet bij Joomla zelf horen, met hun
+     * versie. Daarmee ziet de monitor op welke sites een update die een
+     * andere site vond ook van toepassing is.
+     */
+    private function extensieLijst(): array
+    {
+        $db = Factory::getContainer()->get('DatabaseDriver');
+        $rijen = $db->setQuery(
+            $db->getQuery(true)
+                ->select(['extension_id', 'name', 'type', 'element', 'folder', 'client_id', 'manifest_cache', 'package_id'])
+                ->from($db->quoteName('#__extensions'))
+                ->where($db->quoteName('type') . ' IN (' . implode(',', array_map([$db, 'quote'], ['component', 'module', 'plugin', 'template', 'library', 'package', 'file'])) . ')')
+        )->loadObjectList();
+
+        $lijst = [];
+        foreach ($rijen as $rij) {
+            if (ExtensionHelper::checkIfCoreExtension((string) $rij->type, (string) $rij->element, (int) $rij->client_id, (string) $rij->folder)
+                || ((string) $rij->type === 'plugin' && (string) $rij->folder === 'system' && (string) $rij->element === 'compactupdater')
+                || ((string) $rij->type === 'file' && (string) $rij->element === 'joomla')) {
+                continue;
+            }
+            $manifest = json_decode((string) $rij->manifest_cache, true) ?: [];
+            $versie   = (string) ($manifest['version'] ?? '');
+            if ($versie === '') {
+                continue;
+            }
+            $naam = (string) ($manifest['name'] ?? $rij->name);
+            $lijst[] = [
+                'extension_id' => (int) $rij->extension_id,
+                'naam'         => mb_substr($naam, 0, 200),
+                'type'         => (string) $rij->type,
+                'element'      => (string) $rij->element,
+                'folder'       => (string) $rij->folder,
+                'client_id'    => (int) $rij->client_id,
+                'versie'       => mb_substr($versie, 0, 50),
+                'package_id'   => (int) $rij->package_id,
+            ];
+        }
+
+        return $lijst;
     }
 
     /**
@@ -376,6 +475,531 @@ final class Compactupdater extends CMSPlugin implements SubscriberInterface
                 ? 'Bijgewerkt naar ' . ($naVersie ?: $doelVersie) . '.'
                 : 'De installatie is niet gelukt.' . ($berichten ? ' ' . $this->eersteFout($berichten) : ''),
         ];
+    }
+
+    // ------------------------------------------------------------------
+    // Gedeelde updates: een pakket via een andere site
+    // ------------------------------------------------------------------
+
+    /**
+     * Op de site die de update wél vond: download het pakket zoals de knop
+     * "Bijwerken" van Joomla dat zou doen (met de downloadsleutel van de
+     * updatesite, de mirrors en de installer-plugins van de makers, die
+     * bijvoorbeeld inloggegevens toevoegen), controleer het en bewaar het
+     * in de werkmap. Er wordt hier niets geïnstalleerd.
+     */
+    private function actiePakketMaken(int $extensionId, string $verwachteVersie): array
+    {
+        if (!$this->pakkettenToegestaan()) {
+            return ['succes' => false, 'status' => 'uitgeschakeld', 'bericht' => 'Gedeelde updates staan op deze site uit (instelling van de plugin).'];
+        }
+        $this->ruimOudePakkettenOp();
+
+        $db  = Factory::getContainer()->get('DatabaseDriver');
+        $rij = $this->hoogsteUpdate($extensionId);
+        if ($rij === null) {
+            return ['succes' => false, 'status' => 'geen_update', 'bericht' => 'Joomla heeft op deze site (nu) geen update voor deze extensie.'];
+        }
+        if ($this->isJoomlaKern($rij)) {
+            return ['succes' => false, 'status' => 'fout', 'bericht' => 'Joomla zelf wordt niet gedeeld.'];
+        }
+        if ($verwachteVersie !== '' && (string) $rij->version !== $verwachteVersie) {
+            return [
+                'succes'        => false,
+                'status'        => 'andere_versie',
+                'bericht'       => 'Joomla biedt op deze site nu versie ' . $rij->version . ' aan in plaats van ' . $verwachteVersie . '. Haal de updates opnieuw op.',
+                'nieuwe_versie' => (string) $rij->version,
+            ];
+        }
+
+        @ignore_user_abort(true);
+        @set_time_limit(0);
+        $this->laadTalen();
+        $this->haalBerichten();
+
+        $id     = bin2hex(random_bytes(16));
+        $app    = $this->haalApplicatie();
+        $oudTmp = $app->get('tmp_path');
+        $tmp    = $this->pakketMap() . '/tmp-' . $id;
+        @mkdir($tmp, 0755, true);
+        $app->set('tmp_path', $tmp);
+
+        try {
+            $instance = new \Joomla\CMS\Table\Update($db);
+            if (!$instance->load((int) $rij->update_id)) {
+                return ['succes' => false, 'status' => 'geen_update', 'bericht' => 'De update staat niet meer in de lijst van Joomla.'];
+            }
+            $update = new \Joomla\CMS\Updater\Update();
+            $update->loadFromXml($instance->detailsurl, $this->minimaleStabiliteit());
+
+            $updateSite = new \Joomla\CMS\Table\UpdateSite($db);
+            $updateSite->load($instance->update_site_id);
+            $extraQuery = (string) $updateSite->extra_query;
+            if ($extraQuery !== '') {
+                $update->set('extra_query', $extraQuery);
+            }
+
+            // Zoals Joomla vóór het bijwerken: helpers van de extensie en de
+            // installer-plugins (die bijvoorbeeld inloggegevens toevoegen).
+            $model = $this->installerUpdateModel();
+            try {
+                $voorbereid = new \ReflectionMethod($model, 'preparePreUpdate');
+                $voorbereid->setAccessible(true);
+                $voorbereid->invoke($model, $update, $instance);
+            } catch (\Throwable $e) {
+                // Niet elke Joomla-versie heeft dit; dan zonder.
+            }
+            PluginHelper::importPlugin('installer');
+
+            if (!isset($update->get('downloadurl')->_data)) {
+                return ['succes' => false, 'status' => 'mislukt', 'bericht' => 'De updatefeed van de maker noemt geen downloadadres.'];
+            }
+            $url     = trim($update->downloadurl->_data);
+            $bronnen = $update->get('downloadSources', []);
+            $extraQuery = (string) $update->get('extra_query');
+            if ($extraQuery !== '') {
+                $url .= (strpos($url, '?') === false) ? '?' : '&amp;';
+                $url .= $extraQuery;
+            }
+            $mirror = 0;
+            while (!($bestand = InstallerHelper::downloadPackage($url)) && isset($bronnen[$mirror])) {
+                $url = trim($bronnen[$mirror]->url);
+                if ($extraQuery !== '') {
+                    $url .= (strpos($url, '?') === false) ? '?' : '&amp;';
+                    $url .= $extraQuery;
+                }
+                $mirror++;
+            }
+            if (!$bestand) {
+                $berichten = $this->haalBerichten();
+
+                return ['succes' => false, 'status' => 'mislukt', 'bericht' => 'Ook deze site kon het pakket niet downloaden.' . ($berichten ? ' ' . $this->eersteFout($berichten) : '')];
+            }
+
+            $bron    = $tmp . '/' . $bestand;
+            $formaat = $this->pakketFormaat($bestand);
+            if ($formaat === '') {
+                return ['succes' => false, 'status' => 'mislukt', 'bericht' => 'Onbekend soort pakket: ' . $bestand . '.'];
+            }
+            $grootte = (int) @filesize($bron);
+            if ($grootte <= 0 || $grootte > self::PAKKET_MAX) {
+                return ['succes' => false, 'status' => 'mislukt', 'bericht' => 'Het pakket is leeg of te groot.'];
+            }
+
+            // Controlesom uit de updatefeed (als de maker die geeft).
+            $update->set('type', (string) $rij->type);
+            if (InstallerHelper::isChecksumValid($bron, $update) === InstallerHelper::HASH_NOT_VALIDATED) {
+                return ['succes' => false, 'status' => 'mislukt', 'bericht' => 'Het gedownloade pakket klopt niet met de controlesom van de maker.'];
+            }
+
+            // Hoort het pakket echt bij deze extensie, en is het de versie uit de updatefeed?
+            $identiteit = $this->pakketIdentiteit($bron, $tmp . '/uitgepakt');
+            if ($identiteit === null) {
+                return ['succes' => false, 'status' => 'mislukt', 'bericht' => 'In het pakket staat geen leesbaar manifest.'];
+            }
+            if (!$this->zelfdeExtensie($identiteit, (array) $rij)) {
+                return ['succes' => false, 'status' => 'mislukt', 'bericht' => 'Het pakket hoort niet bij deze extensie.'];
+            }
+
+            $doel = $this->pakketPad($id, $formaat);
+            if (!@rename($bron, $doel)) {
+                return ['succes' => false, 'status' => 'mislukt', 'bericht' => 'Kon het pakket niet bewaren in de werkmap.'];
+            }
+
+            return [
+                'succes'  => true,
+                'status'  => 'ok',
+                'pakket'  => $id,
+                'formaat' => $formaat,
+                'grootte' => $grootte,
+                'sha256'  => hash_file('sha256', $doel),
+                'versie'  => $identiteit['versie'] !== '' ? $identiteit['versie'] : (string) $rij->version,
+                'bericht' => 'Pakket klaar.',
+            ];
+        } finally {
+            $app->set('tmp_path', $oudTmp);
+            $this->leegMap($tmp);
+            @rmdir($tmp);
+        }
+    }
+
+    /** Geeft een stuk van een bewaard pakket (base64). */
+    private function actiePakketLezen(string $id, int $offset, int $lengte): array
+    {
+        $pad = $this->vindPakket($id);
+        if ($pad === '') {
+            return ['succes' => false, 'status' => 'onbekend', 'bericht' => 'Dit pakket bestaat (niet meer) op deze site.'];
+        }
+        $lengte  = max(1, min(self::PAKKET_STUK, $lengte));
+        $grootte = (int) filesize($pad);
+        $offset  = max(0, min($offset, $grootte));
+        $data    = (string) @file_get_contents($pad, false, null, $offset, $lengte);
+
+        return [
+            'succes'  => true,
+            'status'  => 'ok',
+            'offset'  => $offset,
+            'grootte' => $grootte,
+            'data'    => base64_encode($data),
+        ];
+    }
+
+    private function actiePakketOpruimen(string $id): array
+    {
+        $pad = $this->vindPakket($id);
+        if ($pad !== '') {
+            @unlink($pad);
+        }
+
+        return ['succes' => true, 'status' => 'ok'];
+    }
+
+    /** Op de site die bijgewerkt wordt: een stuk van een pakket aannemen. */
+    private function actiePakketOntvangen(string $id, string $formaat, int $offset, string $data): array
+    {
+        if (!$this->updatesToegestaan()) {
+            return ['succes' => false, 'status' => 'uitgeschakeld', 'bericht' => 'Updates via de monitor staan op deze site uit (instelling van de plugin).'];
+        }
+        if (!$this->pakkettenToegestaan()) {
+            return ['succes' => false, 'status' => 'uitgeschakeld', 'bericht' => 'Gedeelde updates staan op deze site uit (instelling van de plugin).'];
+        }
+        if (!preg_match('/^[a-f0-9]{32}$/', $id) || !\in_array($formaat, $this->pakketFormaten(), true)) {
+            return ['succes' => false, 'status' => 'fout', 'bericht' => 'Ongeldig pakket.'];
+        }
+        if ($offset === 0) {
+            $this->ruimOudePakkettenOp();
+        }
+        $stuk = base64_decode($data, true);
+        if ($stuk === false || \strlen($stuk) > self::PAKKET_STUK) {
+            return ['succes' => false, 'status' => 'fout', 'bericht' => 'Ongeldig stuk van het pakket.'];
+        }
+        $pad  = $this->pakketPad($id, $formaat);
+        $nu   = is_file($pad) ? (int) filesize($pad) : 0;
+        if ($offset !== $nu) {
+            return ['succes' => false, 'status' => 'fout', 'bericht' => 'Stukken van het pakket kwamen niet in de goede volgorde aan.', 'grootte' => $nu];
+        }
+        if ($nu + \strlen($stuk) > self::PAKKET_MAX) {
+            @unlink($pad);
+            return ['succes' => false, 'status' => 'fout', 'bericht' => 'Het pakket is te groot.'];
+        }
+        if (@file_put_contents($pad, $stuk, FILE_APPEND | LOCK_EX) === false) {
+            return ['succes' => false, 'status' => 'fout', 'bericht' => 'Kon het pakket niet opslaan in de werkmap van de plugin.'];
+        }
+        clearstatcache(true, $pad);
+
+        return ['succes' => true, 'status' => 'ok', 'grootte' => (int) filesize($pad)];
+    }
+
+    /**
+     * Installeert een aangeleverd pakket als update van een extensie die al
+     * op deze site staat. Alleen als het pakket volgens zijn manifest bij die
+     * extensie hoort en een nieuwere versie is. Verder hetzelfde als
+     * actieInstalleer(): lock, snapshot vooraf, Joomla's eigen installer.
+     */
+    private function actieInstalleerPakket(int $extensionId, string $id, string $formaat, string $sha256, string $verwachteVersie, bool $snapshot, int $snapshotMaxMb): array
+    {
+        if (!$this->updatesToegestaan()) {
+            return ['succes' => false, 'status' => 'uitgeschakeld', 'bericht' => 'Updates via de monitor staan op deze site uit (instelling van de plugin).'];
+        }
+        if (!$this->pakkettenToegestaan()) {
+            return ['succes' => false, 'status' => 'uitgeschakeld', 'bericht' => 'Gedeelde updates staan op deze site uit (instelling van de plugin).'];
+        }
+        if (!preg_match('/^[a-f0-9]{32}$/', $id) || !\in_array($formaat, $this->pakketFormaten(), true) || !preg_match('/^[a-f0-9]{64}$/', $sha256)) {
+            return ['succes' => false, 'status' => 'fout', 'bericht' => 'Ongeldig pakket.'];
+        }
+        $pad = $this->pakketPad($id, $formaat);
+        if (!is_file($pad)) {
+            return ['succes' => false, 'status' => 'fout', 'bericht' => 'Het pakket is niet (volledig) aangekomen.'];
+        }
+        if (!hash_equals($sha256, (string) hash_file('sha256', $pad))) {
+            @unlink($pad);
+            return ['succes' => false, 'status' => 'fout', 'bericht' => 'Het pakket kwam beschadigd aan (controlesom klopt niet); er is niets veranderd.'];
+        }
+        if (!$this->neemLock()) {
+            return ['succes' => false, 'status' => 'bezig', 'bericht' => 'Op deze site loopt al een update (mogelijk vanuit een andere monitor). Probeer het zo opnieuw.'];
+        }
+
+        $db  = Factory::getContainer()->get('DatabaseDriver');
+        $ext = $db->setQuery(
+            $db->getQuery(true)
+                ->select(['extension_id', 'type', 'element', 'folder', 'client_id', 'manifest_cache'])
+                ->from($db->quoteName('#__extensions'))
+                ->where('extension_id = ' . (int) $extensionId)
+        )->loadObject();
+        if (!$ext) {
+            @unlink($pad);
+            return ['succes' => false, 'status' => 'fout', 'bericht' => 'Deze extensie staat niet (meer) op de site.'];
+        }
+        if ($this->isJoomlaKern($ext)) {
+            @unlink($pad);
+            return ['succes' => false, 'status' => 'fout', 'bericht' => 'Joomla zelf wordt niet via een gedeeld pakket bijgewerkt.'];
+        }
+        $vanManifest = json_decode((string) $ext->manifest_cache, true) ?: [];
+        $vanVersie   = (string) ($vanManifest['version'] ?? '');
+
+        @ignore_user_abort(true);
+        @set_time_limit(0);
+
+        $app    = $this->haalApplicatie();
+        $oudTmp = $app->get('tmp_path');
+        $tmp    = $this->pakketMap() . '/tmp-' . $id;
+        @mkdir($tmp, 0755, true);
+        $app->set('tmp_path', $tmp);
+
+        try {
+            $identiteit = $this->pakketIdentiteit($pad, $tmp . '/controle');
+            if ($identiteit === null) {
+                return ['succes' => false, 'status' => 'mislukt', 'bericht' => 'In het pakket staat geen leesbaar manifest; er is niets veranderd.'];
+            }
+            if (!$this->zelfdeExtensie($identiteit, (array) $ext)) {
+                return ['succes' => false, 'status' => 'mislukt', 'bericht' => 'Het pakket hoort niet bij deze extensie; er is niets veranderd.'];
+            }
+            $doelVersie = $identiteit['versie'];
+            if ($doelVersie === '' || ($vanVersie !== '' && !version_compare($doelVersie, $vanVersie, '>'))) {
+                return ['succes' => false, 'status' => 'mislukt', 'bericht' => 'Het pakket is geen nieuwere versie (' . ($doelVersie ?: '?') . ') dan wat er staat (' . $vanVersie . '); er is niets veranderd.'];
+            }
+            if ($verwachteVersie !== '' && $doelVersie !== $verwachteVersie) {
+                return ['succes' => false, 'status' => 'andere_versie', 'bericht' => 'Het pakket bevat versie ' . $doelVersie . ' in plaats van ' . $verwachteVersie . '; er is niets veranderd.'];
+            }
+
+            $snapshotInfo = null;
+            if ($snapshot) {
+                try {
+                    $snapshotInfo = $this->maakSnapshot($extensionId, $vanVersie, $doelVersie, $snapshotMaxMb);
+                } catch (\Throwable $e) {
+                    return ['succes' => false, 'status' => 'snapshot_mislukt', 'bericht' => 'Niet bijgewerkt: de snapshot vooraf is mislukt (' . $e->getMessage() . ').'];
+                }
+            }
+
+            $this->laadTalen();
+            $this->haalBerichten();
+            PluginHelper::importPlugin('installer');
+
+            // Uitpakken in de tijdelijke map (Joomla pakt uit naast het pakket).
+            $kopie = $tmp . '/' . basename($pad);
+            $pakket = @copy($pad, $kopie) ? InstallerHelper::unpack($kopie, true) : [];
+            if (empty($pakket['dir'])) {
+                return ['succes' => false, 'status' => 'mislukt', 'bericht' => 'Uitpakken van het pakket mislukt; er is niets veranderd.', 'snapshot' => $snapshotInfo];
+            }
+            $installer = Installer::getInstance();
+            $resultaat = (bool) $installer->update($pakket['dir']);
+            $this->verwijderMap((string) ($pakket['extractdir'] ?? ''));
+
+            // Caches zoals na Joomla's eigen "Bijwerken".
+            foreach (['_system', 'com_modules', 'com_plugins', 'mod_menu'] as $groep) {
+                try {
+                    Factory::getCache($groep, '')->clean();
+                } catch (\Throwable $e) {
+                }
+            }
+            $berichten = $this->haalBerichten();
+
+            $naVersie = $this->huidigeVersie($extensionId, $ext);
+            $gelukt   = $naVersie !== '' && version_compare($naVersie, $vanVersie, '>')
+                || ($resultaat && $naVersie === $doelVersie);
+
+            return [
+                'succes'        => $gelukt,
+                'status'        => $gelukt ? 'geinstalleerd' : 'mislukt',
+                'van_versie'    => $vanVersie,
+                'doel_versie'   => $doelVersie,
+                'na_versie'     => $naVersie,
+                'joomla_result' => $resultaat,
+                'berichten'     => $berichten,
+                'snapshot'      => $snapshotInfo,
+                'bericht'       => $gelukt
+                    ? 'Bijgewerkt naar ' . ($naVersie ?: $doelVersie) . '.'
+                    : 'De installatie is niet gelukt.' . ($berichten ? ' ' . $this->eersteFout($berichten) : ''),
+            ];
+        } finally {
+            $app->set('tmp_path', $oudTmp);
+            $this->leegMap($tmp);
+            @rmdir($tmp);
+            @unlink($pad);
+        }
+    }
+
+    /** De update met de hoogste versie die Joomla voor deze extensie kent. */
+    private function hoogsteUpdate(int $extensionId)
+    {
+        if ($extensionId <= 0) {
+            return null;
+        }
+        $db = Factory::getContainer()->get('DatabaseDriver');
+        $rijen = $db->setQuery(
+            $db->getQuery(true)
+                ->select(['u.update_id', 'u.version', 'u.name', 'us.type AS site_type',
+                    'e.type', 'e.element', 'e.folder', 'e.client_id', 'e.manifest_cache'])
+                ->from($db->quoteName('#__updates', 'u'))
+                ->join('INNER', $db->quoteName('#__extensions', 'e') . ' ON e.extension_id = u.extension_id')
+                ->join('LEFT', $db->quoteName('#__update_sites', 'us') . ' ON us.update_site_id = u.update_site_id')
+                ->where('u.extension_id = ' . (int) $extensionId)
+        )->loadObjectList();
+
+        $beste = null;
+        foreach ($rijen as $rij) {
+            if ($beste === null || version_compare((string) $rij->version, (string) $beste->version, '>')) {
+                $beste = $rij;
+            }
+        }
+
+        return $beste;
+    }
+
+    /**
+     * Pakt een pakket uit in $map en leest met Joomla's eigen installer wat
+     * het is: type, element, map (plugins), client en versie. Null als er
+     * geen manifest in staat.
+     */
+    private function pakketIdentiteit(string $pakketPad, string $map): ?array
+    {
+        $app    = $this->haalApplicatie();
+        $oudTmp = $app->get('tmp_path');
+        @mkdir($map, 0755, true);
+        $app->set('tmp_path', $map);
+        $pakket = [];
+        try {
+            // Joomla pakt uit naast het pakketbestand; daarom eerst een kopie in $map.
+            $kopie = $map . '/' . basename($pakketPad);
+            if (!@copy($pakketPad, $kopie)) {
+                return null;
+            }
+            $pakket = InstallerHelper::unpack($kopie, true);
+            if (empty($pakket['dir'])) {
+                return null;
+            }
+            // Een eigen installer, zodat de gedeelde (die straks installeert) schoon blijft.
+            $installer = new Installer();
+            if (method_exists($installer, 'setDatabase')) {
+                $installer->setDatabase(Factory::getContainer()->get('DatabaseDriver'));
+            }
+            $installer->setPath('source', $pakket['dir']);
+            $adapter = $installer->setupInstall('update', true);
+            if (!\is_object($adapter)) {
+                return null;
+            }
+            $manifest = $installer->getManifest();
+            $type     = strtolower((string) $manifest->attributes()->type);
+            $client   = strtolower((string) $manifest->attributes()->client);
+
+            return [
+                'type'      => $type,
+                'element'   => strtolower((string) $adapter->getElement()),
+                'folder'    => $type === 'plugin' ? strtolower((string) $manifest->attributes()->group) : '',
+                'client_id' => $client === 'administrator' ? 1 : 0,
+                'versie'    => trim((string) $manifest->version),
+            ];
+        } catch (\Throwable $e) {
+            return null;
+        } finally {
+            $app->set('tmp_path', $oudTmp);
+            $this->leegMap($map);
+            @rmdir($map);
+        }
+    }
+
+    /** Ruimt een map helemaal op, inclusief de map zelf. */
+    private function verwijderMap(string $map): void
+    {
+        if ($map !== '' && is_dir($map)) {
+            $this->leegMap($map);
+            @rmdir($map);
+        }
+    }
+
+    /** Hoort deze identiteit (uit een pakket) bij deze extensie? */
+    private function zelfdeExtensie(array $identiteit, array $ext): bool
+    {
+        $type = (string) ($ext['type'] ?? '');
+        if ($identiteit['type'] !== $type || $identiteit['element'] !== strtolower((string) ($ext['element'] ?? ''))) {
+            return false;
+        }
+        if ($type === 'plugin' && $identiteit['folder'] !== strtolower((string) ($ext['folder'] ?? ''))) {
+            return false;
+        }
+        if (\in_array($type, ['module', 'template', 'language'], true) && $identiteit['client_id'] !== (int) ($ext['client_id'] ?? 0)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function pakkettenToegestaan(): bool
+    {
+        return (int) $this->params->get('pakketten', 1) === 1;
+    }
+
+    private function pakketFormaten(): array
+    {
+        return ['zip', 'tar.gz', 'tgz', 'tar', 'tar.bz2', 'tbz2'];
+    }
+
+    private function pakketFormaat(string $bestand): string
+    {
+        $naam = strtolower($bestand);
+        foreach (['tar.gz', 'tar.bz2', 'tgz', 'tbz2', 'zip', 'tar'] as $formaat) {
+            if (substr($naam, -\strlen($formaat) - 1) === '.' . $formaat) {
+                return $formaat;
+            }
+        }
+
+        // Zonder herkenbare naam: aan de inhoud zien of het een zip is.
+        $begin = (string) @file_get_contents($this->haalApplicatie()->get('tmp_path') . '/' . $bestand, false, null, 0, 4);
+
+        return $begin === "PK\x03\x04" ? 'zip' : '';
+    }
+
+    /** Map voor pakketten die doorgegeven worden; niet via het web bereikbaar. */
+    private function pakketMap(): string
+    {
+        $map = $this->werkMap() . '/pakketten';
+        if (!is_dir($map)) {
+            @mkdir($map, 0755, true);
+            @file_put_contents($map . '/index.html', '<!DOCTYPE html><title></title>');
+            @file_put_contents($map . '/.htaccess', "Require all denied\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n");
+        }
+
+        return $map;
+    }
+
+    private function pakketPad(string $id, string $formaat): string
+    {
+        return $this->pakketMap() . '/' . $id . '.' . $formaat;
+    }
+
+    private function vindPakket(string $id): string
+    {
+        if (!preg_match('/^[a-f0-9]{32}$/', $id)) {
+            return '';
+        }
+        foreach ($this->pakketFormaten() as $formaat) {
+            $pad = $this->pakketPad($id, $formaat);
+            if (is_file($pad)) {
+                return $pad;
+            }
+        }
+
+        return '';
+    }
+
+    /** Pakketten en tijdelijke mappen ouder dan 6 uur weggooien. */
+    private function ruimOudePakkettenOp(): void
+    {
+        $map = $this->pakketMap();
+        foreach ((array) @scandir($map) as $naam) {
+            if ($naam === '.' || $naam === '..' || $naam === 'index.html' || $naam === '.htaccess') {
+                continue;
+            }
+            $pad = $map . '/' . $naam;
+            if (@filemtime($pad) < time() - 6 * 3600) {
+                if (is_dir($pad)) {
+                    $this->leegMap($pad);
+                    @rmdir($pad);
+                } else {
+                    @unlink($pad);
+                }
+            }
+        }
     }
 
     /**

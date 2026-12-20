@@ -7,4 +7,4 @@
 // Dit bestand bevat alleen deze ene regel code: het bijwerken leest het
 // versienummer van een nieuw pakket hier uit, zonder het uit te voeren.
 
-const UPDATES_UITBREIDING_VERSIE = '1.0.0';
+const UPDATES_UITBREIDING_VERSIE = '1.1.2';

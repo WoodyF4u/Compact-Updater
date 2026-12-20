@@ -4,7 +4,8 @@
 // Voor wie de geactiveerde updates ook automatisch wil laten uitvoeren, via
 // een cronjob. Doet hetzelfde als op de updatespagina eerst "Updates
 // ophalen" en daarna "Alle geactiveerde updates uitvoeren", en stuurt
-// daarna één samenvattende e-mail voor alle sites.
+// daarna één samenvattende e-mail voor alle sites. Tot slot laat het de
+// bijgewerkte sites opnieuw scannen, zodat de monitor de nieuwe versies toont.
 //
 // Alleen updates met een automatische stand gaan mee; alles op "Handmatig"
 // blijft staan en komt (één keer per nieuwe versie) in de e-mail onder
@@ -72,6 +73,9 @@ $taken = updatesTakenVoorAlles($pdo);
 
 echo "\n=== Bijwerken: " . count($taken) . " update(s) ===\n";
 
+$herscan        = [];
+$kernBijgewerkt = false;
+
 foreach ($taken as $taak) {
     $site = $siteOpId[$taak['site_id']] ?? updatesHaalSite($pdo, $taak['site_id']);
     if ($site === null) {
@@ -79,6 +83,13 @@ foreach ($taken as $taak) {
     }
     try {
         $r = updatesInstalleer($pdo, $site, $taak['extension_id'], $runId, 'cron');
+        // Bijgewerkt (of misschien bijgewerkt): straks opnieuw laten scannen.
+        if (in_array($r['resultaat'], ['succes', 'onbekend'], true)) {
+            $herscan[(int) $taak['site_id']] = true;
+            if ((int) $taak['extension_id'] <= 0 || !empty($taak['kern'])) {
+                $kernBijgewerkt = true;
+            }
+        }
         $teken = ['succes' => '✅', 'mislukt' => '❌', 'onbekend' => '❓', 'overgeslagen' => '⏭️'][$r['resultaat']] ?? '•';
         echo "$teken {$taak['domein']} - {$taak['naam']} {$taak['van']} → {$taak['naar']}: "
             . str_replace("\n", ' ', $r['bericht'])
@@ -89,4 +100,13 @@ foreach ($taken as $taak) {
 }
 
 echo "\n" . updatesStuurSamenvatting($pdo, $runId) . "\n";
+
+// Alleen de bijgewerkte sites opnieuw laten scannen, zodat de monitor meteen
+// de nieuwe versies toont (zie updatesHerscanSites()).
+if ($herscan) {
+    echo "\n=== Opnieuw scannen: " . count($herscan) . " bijgewerkte site(s) ===\n";
+    updatesHerscanSites($pdo, array_keys($herscan), $kernBijgewerkt, function (string $regel) {
+        echo $regel . "\n";
+    });
+}
 echo "=== Klaar: " . date('Y-m-d H:i:s') . " ===\n";

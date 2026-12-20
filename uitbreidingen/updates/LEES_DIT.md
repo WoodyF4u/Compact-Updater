@@ -13,7 +13,7 @@ Dit is een **uitbreiding**: hij staat los van de monitor in de map `uitbreidinge
 - `cron_updates.php`: optionele cronjob
 - `help.php`: de uitleg; de vraagtekentjes op de pagina verwijzen hierheen
 - `uitbreiding_versie.php`: het versienummer van de uitbreiding zelf
-- `zelf_bijwerken_functies.php`: de uitbreiding zichzelf laten bijwerken vanaf GitHub (de knop rechtsboven)
+- `zelf_bijwerken_functies.php`: de uitbreiding zichzelf laten bijwerken vanaf GitHub (de knop naast de titel)
 - `updates_plugin/compactupdater/...`: de Joomla-plugin **Compact Updater** (`plg_system_compactupdater`) die de uitbreiding op de sites zet
 
 ## Raakvlakken met de monitor zelf
@@ -26,6 +26,8 @@ Dit is een **uitbreiding**: hij staat los van de monitor in de map `uitbreidinge
   <?php endif; ?>
   ```
 
+- Na het bijwerken (sinds 1.1.2) roept de uitbreiding voor alleen de bijgewerkte sites de bestaande scripts van de monitor aan, met `site_id` en de geheime cron-code (`cron_geheime_code`) op het adres van de monitor (`monitor_basis_url`), net als `cron_alles_scannen.php`: `start_scan.php`, daarna wachten tot `sites.verdacht_laatste_scan` verandert, dan `check_sites.php` en `haal_versies_op.php`, en na een Joomla-update één keer `vergelijk_kern_bestanden.php`. Er is daarvoor niets in de monitor veranderd.
+
 Verder niets: de monitor zelf heeft geen uitzonderingen voor de uitbreiding. De plugin Compact Updater heeft een gewone updatesite (zie hieronder), dus het extensieoverzicht van de monitor toont hem zoals elke andere extensie: up-to-date, of met een nieuwere versie als er op een site nog een oude staat.
 
 ## Nieuwe versie van de uitbreiding uitbrengen
@@ -36,12 +38,19 @@ De uitbreiding heeft een eigen versienummer (los van de plugin en van de monitor
 https://raw.githubusercontent.com/WoodyF4u/Compact-Updater/main/uitbreiding.json
 ```
 
-of er een nieuwere versie is, en kan zich dan met één klik bijwerken. Bij een nieuwe versie:
+of er een nieuwere versie is, en kan zich dan met één klik bijwerken.
 
-1. Versie ophogen in `uitbreiding_versie.php`.
-2. Vanuit de hoofdmap van de repository inpakken: `zip -r uitbreiding-updates.zip uitbreidingen` (de zip mag alleen de map `uitbreidingen/updates` bevatten).
-3. Een release `uitbreiding-vX.Y.Z` maken met `uitbreiding-updates.zip` erbij.
-4. In `uitbreiding.json` de versie, de datum, de downloadlink, de `sha256` van de zip en de wijzigingen (een paar korte regels) bijwerken. Pas daarna zien de monitors de nieuwe versie.
+Sinds 1.1.2 maakt een GitHub Action (`.github/workflows/release.yml` met `.github/scripts/maak_pakket.py`) het pakket vanzelf. Bij een nieuwe versie:
+
+1. De nieuwe bronbestanden in de repository zetten (map `uitbreidingen/updates`). Het versienummer in `uitbreiding_versie.php` en `uitbreiding.json` hoef je niet zelf aan te passen.
+2. Een release maken met een nieuwe tag `uitbreiding-vX.Y.Z` en die publiceren. Regels in de beschrijving die met `-` beginnen, worden de wijzigingen die de monitor laat zien. Houd ze kort (twee of drie regels van hooguit 60 tekens): `uitbreiding.json` moet onder de 400 tekens blijven, omdat versies 1.0.0 tot en met 1.0.3 het hele bestand in een instelling van hooguit 500 tekens bewaren. Te lange regels worden ingekort of weggelaten.
+3. De Action vult het versienummer uit de tag in, maakt `uitbreiding-updates.zip` (alleen `uitbreidingen/updates`), hangt die aan de release en werkt daarna `uitbreiding.json` bij (versie, datum, downloadlink, `sha256`, wijzigingen). Pas dan zien de monitors de nieuwe versie.
+
+Releases van de plugin (tags als `v2.2.0`) slaat de Action over.
+
+Voor een release die al bestond voordat de Action er was, of als er iets misging: *Actions → Releasepakket maken → Run workflow* en de tag invullen. Geeft de Action een rood kruisje omdat hij niet mag terugschrijven: *Settings → Actions → General → Workflow permissions* op *Read and write permissions* zetten.
+
+De map `.github` gaat niet mee als je via de website mappen uploadt (GitHub slaat mappen met een punt over). Maak de twee bestanden daarom eenmalig aan via *Add file → Create new file*, met de naam inclusief het pad.
 
 Zit er ook een nieuwe versie van de plugin in, breng die dan eerst uit (zie hieronder).
 
@@ -104,6 +113,17 @@ Nieuwe, losse uitbreiding in `uitbreidingen/updates`: alle extensie-updates van 
 - Snapshot vóór elke update en terugzetten (ook als Joomla niet meer opstart), updatesites inschakelen of herbouwen, en het IP-adres van de monitor bij Admin Tools op "Nooit blokkeren".
 - Eén samenvattende e-mail voor alle sites en een optionele cronjob met tijdvenster.
 - De plugin heeft een eigen updatesite, zodat de monitor bij elke scan ziet of een site nog een oude versie heeft.
+
+### Na het bijwerken opnieuw scannen (1.1.2)
+- Na een geslaagde (of onbekende) update scant de monitor alleen de bijgewerkte sites opnieuw, zodat de overzichtspagina meteen de nieuwe versies toont. Na een ronde staat dat onderaan in het voortgangsblok (drie sites tegelijk); na een losse update, een Joomla-update op één site of een terugzetting in de kolom Resultaat (na een paar seconden, zodat meerdere losse updates op één site samen één scan worden). Ook de cronjob doet dit aan het eind.
+- Per site dezelfde stappen als "Herscan alleen deze website" in de monitor; na een Joomla-update daarna ook de kernbestanden opnieuw vergelijken.
+- Het versienummer staat nu rechtsboven, links van de knoppen, net als op de Uptime-pagina.
+
+### Gedeelde updates (plugin 2.2.0)
+- Vindt een site een update niet zelf (bijv. omdat de server van de maker vanaf die hosting niet bereikbaar is), terwijl een andere site met dezelfde extensie (`type:element:map:client`) die wel vond, dan krijgt die site de update ook (`updates_beschikbaar.bron_site_id`). Sinds 1.1.1 moeten ook de naam op de site (`updates_extensies.naam`) en de uitvoering (wat er na de cijfers van de versie staat, bijv. `PRO`) gelijk zijn, zodat een gratis uitvoering nooit naar een site met de betaalde gaat (en andersom). De extensies per site staan in `updates_extensies` (uit `ophalen`).
+- Installeren: de bronsite downloadt het pakket met Joomla's eigen code (`pakket_maken`, met downloadsleutel en installer-plugins), de monitor haalt het in stukken van 1 MB op (`pakket_lezen`), bewaart het 14 dagen in `uitbreidingen/updates-pakketten` (opgeschoond bij elke keer updates ophalen), en brengt het in stukken naar de doelsite (`pakket_ontvangen`), die het installeert (`installeer_pakket`) als het manifest bij een daar geïnstalleerde extensie hoort en de versie nieuwer is.
+- Installeert een bronsite zijn eigen update, dan zet de monitor eerst het pakket voor de andere sites in de voorraad (daarna heeft Joomla de update niet meer). Pakketten in de voorraad tellen ook als bron (`bron_site_id = 0`).
+- Uit te zetten bij Instellingen (`updates_delen`), of per site in de plugin (*Gedeelde updates toestaan*).
 
 ### Joomla zelf bijwerken (plugin 2.1.0)
 - Nieuw tabblad "Joomla": per site de huidige versie, een update binnen de huidige hoofdversie en (als dat in de Instellingen aanstaat) een nieuwe hoofdversie. Joomla staat ook als eerste regel in "Beschikbare updates".

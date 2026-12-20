@@ -43,7 +43,7 @@ function updatesIsEigenPlugin(array $extensie): bool
 }
 
 /** Schemaversie van de tabellen van deze functie. */
-const UPDATES_SCHEMA_VERSIE = 4;
+const UPDATES_SCHEMA_VERSIE = 5;
 
 /**
  * Joomla zelf (de kern) staat in de lijsten als één bijzondere "extensie":
@@ -205,6 +205,31 @@ function zorgUpdatesTabellen(PDO $pdo): void
         $pdo->exec("ALTER TABLE updates_koppeling
             ADD COLUMN `kern_volgende` varchar(50) DEFAULT NULL,
             ADD COLUMN `kern_fout` varchar(500) DEFAULT NULL");
+    }
+
+    // Versie 5: gedeelde updates. De extensies per site (van de plugin), en
+    // bij een update die een andere site vond: welke site en extensie.
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS `updates_extensies` (
+            `site_id` int(11) NOT NULL,
+            `extension_id` int(11) NOT NULL,
+            `ext_sleutel` varchar(190) NOT NULL,
+            `naam` varchar(255) DEFAULT NULL,
+            `type` varchar(50) DEFAULT NULL,
+            `versie` varchar(50) DEFAULT NULL,
+            PRIMARY KEY (`site_id`, `extension_id`),
+            KEY `ext_sleutel` (`ext_sleutel`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci
+    ");
+    $kolommen = $pdo->query("SHOW COLUMNS FROM updates_beschikbaar")->fetchAll(PDO::FETCH_COLUMN);
+    if (!in_array('bron_site_id', $kolommen, true)) {
+        $pdo->exec("ALTER TABLE updates_beschikbaar
+            ADD COLUMN `bron_site_id` int(11) DEFAULT NULL,
+            ADD COLUMN `bron_extension_id` int(11) DEFAULT NULL");
+    }
+    $kolommen = $pdo->query("SHOW COLUMNS FROM updates_koppeling")->fetchAll(PDO::FETCH_COLUMN);
+    if (!in_array('pakketten', $kolommen, true)) {
+        $pdo->exec("ALTER TABLE updates_koppeling ADD COLUMN `pakketten` tinyint(1) DEFAULT NULL");
     }
 
     slaInstellingOp($pdo, 'updates_schema_versie', (string) UPDATES_SCHEMA_VERSIE);
@@ -722,7 +747,15 @@ function updatesHaalOp(PDO $pdo, array $site, bool $vers = true): array
 
     $pdo->beginTransaction();
     try {
-        $pdo->prepare("DELETE FROM updates_beschikbaar WHERE site_id = ?")->execute([$siteId]);
+        // Alleen de eigen regels van deze site vervangen. Gedeelde regels
+        // (gevonden door een andere site) bepaalt updatesDeelUpdates() daarna
+        // opnieuw; vindt deze site zo'n update nu zelf, dan gaat de gedeelde weg.
+        $pdo->prepare("DELETE FROM updates_beschikbaar WHERE site_id = ? AND bron_site_id IS NULL")->execute([$siteId]);
+        $eigenIds = array_map(function ($u) { return (int) ($u['extension_id'] ?? 0); }, $updates);
+        if ($eigenIds) {
+            $pdo->prepare("DELETE FROM updates_beschikbaar WHERE site_id = ? AND bron_site_id IS NOT NULL AND extension_id IN (" . implode(',', $eigenIds) . ")")
+                ->execute([$siteId]);
+        }
 
         $invoegen = $pdo->prepare("
             INSERT INTO updates_beschikbaar
@@ -778,6 +811,28 @@ function updatesHaalOp(PDO $pdo, array $site, bool $vers = true): array
                 $oud['overgeslagen_versie'] ?? null,
             ]);
         }
+
+        // De extensies op de site (plugin 2.2.0 en nieuwer), voor gedeelde updates.
+        if (is_array($antwoord['extensies'] ?? null)) {
+            $pdo->prepare("DELETE FROM updates_extensies WHERE site_id = ?")->execute([$siteId]);
+            $extensie = $pdo->prepare("
+                INSERT IGNORE INTO updates_extensies (site_id, extension_id, ext_sleutel, naam, type, versie)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ");
+            foreach ($antwoord['extensies'] as $e) {
+                if (!is_array($e) || (int) ($e['extension_id'] ?? 0) <= 0 || updatesIsEigenPlugin($e)) {
+                    continue;
+                }
+                $extensie->execute([
+                    $siteId,
+                    (int) $e['extension_id'],
+                    mb_substr(updatesExtSleutel($e), 0, 190),
+                    mb_substr((string) ($e['naam'] ?? ''), 0, 255),
+                    mb_substr((string) ($e['type'] ?? ''), 0, 50),
+                    mb_substr((string) ($e['versie'] ?? ''), 0, 50),
+                ]);
+            }
+        }
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
@@ -799,15 +854,523 @@ function updatesHaalOp(PDO $pdo, array $site, bool $vers = true): array
     if (array_key_exists('toestaan', $antwoord)) {
         $velden['toestaan'] = !empty($antwoord['toestaan']) ? 1 : 0;
     }
+    if (array_key_exists('pakketten', $antwoord)) {
+        $velden['pakketten'] = !empty($antwoord['pakketten']) ? 1 : 0;
+    }
     if ($vers) {
         $velden['opgehaald'] = date('Y-m-d H:i:s');
     }
     updatesWerkKoppelingBij($pdo, $siteId, $velden);
 
-    // Een Joomla-update telt mee in het aantal.
-    $aantal = count($updates) + ($kern !== null && (string) ($kern['binnen'] ?? '') !== '' ? 1 : 0);
+    // Updates die andere sites vonden, ook voor deze site (en andersom).
+    try {
+        updatesDeelUpdates($pdo);
+    } catch (Throwable $e) {
+        // Niet erg: de volgende keer ophalen probeert het opnieuw.
+    }
+
+    // Een Joomla-update telt mee in het aantal, en updates via een andere site ook.
+    $stmt = $pdo->prepare("SELECT COUNT(*) FROM updates_beschikbaar WHERE site_id = ?");
+    $stmt->execute([$siteId]);
+    $aantal = (int) $stmt->fetchColumn();
 
     return ['ok' => true, 'aantal' => $aantal, 'fout' => ''];
+}
+
+// ----------------------------------------------------------------------
+// Gedeelde updates
+// ----------------------------------------------------------------------
+//
+// Vindt Joomla op site A een update voor een extensie, en staat dezelfde
+// extensie (zelfde type, element, map en client) op site B met een oudere
+// versie terwijl B zelf niets vond (bijvoorbeeld omdat de server van de
+// maker vanaf die hosting niet bereikbaar is), dan krijgt B die update ook,
+// met A als bron. Bij het installeren downloadt A het pakket (zoals Joomla
+// dat zelf zou doen, met de downloadsleutel of inloggegevens die daar
+// ingesteld staan) en brengt de monitor het naar B (zie updatesGedeeldPakket()).
+// Beide sites hebben plugin 2.2.0 of nieuwer nodig.
+
+const UPDATES_PLUGIN_DELEN = '2.2.0';
+
+function updatesDelenAan(PDO $pdo): bool
+{
+    return haalInstelling($pdo, 'updates_delen', '1') === '1';
+}
+
+/**
+ * De uitvoering van een extensie, af te lezen aan wat er na de cijfers van
+ * de versie staat: "16.4.1PRO" -> "pro", "16.4.1" -> "". Sommige makers
+ * leveren een gratis en een betaalde uitvoering onder dezelfde extensienaam;
+ * een update wordt alleen gedeeld tussen sites met dezelfde uitvoering.
+ */
+function updatesVersieEditie(string $versie): string
+{
+    return trim(strtolower((string) preg_replace('/^v?[0-9.]+/i', '', trim($versie))), " -_.");
+}
+
+/** De naam van een extensie op een site (uit updates_extensies), voor vergelijken. */
+function updatesExtNaam(PDO $pdo, int $siteId, int $extensionId): string
+{
+    $stmt = $pdo->prepare("SELECT naam FROM updates_extensies WHERE site_id = ? AND extension_id = ?");
+    $stmt->execute([$siteId, $extensionId]);
+
+    return trim(strtolower((string) $stmt->fetchColumn()));
+}
+
+/**
+ * Sleutel waarop gedeelde updates gematcht worden: zelfde extensie
+ * (type:element:map:client), zelfde naam op de site (bijv. "Akeeba Backup
+ * Professional" tegenover "Akeeba Backup Core", die dezelfde element-naam
+ * hebben) en zelfde uitvoering (zie updatesVersieEditie()).
+ */
+function updatesDeelSleutel(string $extSleutel, string $naam, string $versie): string
+{
+    return $extSleutel . '|' . trim(strtolower($naam)) . '|' . updatesVersieEditie($versie);
+}
+
+/** Bepaalt alle gedeelde regels in updates_beschikbaar opnieuw. */
+function updatesDeelUpdates(PDO $pdo): void
+{
+    if (!updatesDelenAan($pdo)) {
+        $pdo->exec("DELETE FROM updates_beschikbaar WHERE bron_site_id IS NOT NULL");
+        return;
+    }
+
+    // Eén tegelijk (ophalen gebeurt voor meerdere sites tegelijk).
+    $slot = 'updates_delen_' . substr(md5((string) $pdo->query("SELECT DATABASE()")->fetchColumn()), 0, 16);
+    $lock = $pdo->prepare("SELECT GET_LOCK(?, 20)");
+    $lock->execute([$slot]);
+    if ((int) $lock->fetchColumn() !== 1) {
+        return;
+    }
+
+    try {
+        // Pakketten ouder dan 14 dagen (of boven 1 GB) weg, ook als er een
+        // tijd geen nieuw pakket bijkomt.
+        updatesPakkettenOpruimen();
+
+        $doetMee = [];
+        $uitgesloten = updatesUitgeslotenSites($pdo, true);
+        foreach ($pdo->query("SELECT site_id, plugin_versie, pakketten FROM updates_koppeling") as $k) {
+            $sid = (int) $k['site_id'];
+            if (!isset($uitgesloten[$sid])
+                && version_compare((string) $k['plugin_versie'], UPDATES_PLUGIN_DELEN, '>=')
+                && (string) $k['pakketten'] !== '0') {
+                $doetMee[$sid] = true;
+            }
+        }
+
+        // De namen van de extensies per site.
+        $extNamen = [];
+        foreach ($pdo->query("SELECT site_id, extension_id, naam FROM updates_extensies") as $e) {
+            $extNamen[(int) $e['site_id'] . ':' . (int) $e['extension_id']] = (string) $e['naam'];
+        }
+
+        // De hoogste versie per extensie (zelfde naam en uitvoering), en welke site die vond.
+        $beste = [];
+        $eigen = [];
+        foreach ($pdo->query("
+            SELECT site_id, extension_id, ext_sleutel, naam, type, nieuwe_versie
+            FROM updates_beschikbaar
+            WHERE bron_site_id IS NULL AND extension_id > 0
+            ORDER BY site_id
+        ") as $u) {
+            $sid = (int) $u['site_id'];
+            $eigen[$sid][$u['ext_sleutel']] = true;
+            $extNaam = $extNamen[$sid . ':' . (int) $u['extension_id']] ?? null;
+            if (!isset($doetMee[$sid]) || $extNaam === null) {
+                continue;
+            }
+            $sleutel = updatesDeelSleutel((string) $u['ext_sleutel'], $extNaam, (string) $u['nieuwe_versie']);
+            $b = $beste[$sleutel] ?? null;
+            if ($b === null || version_compare((string) $u['nieuwe_versie'], $b['versie'], '>')) {
+                $beste[$sleutel] = [
+                    'versie'       => (string) $u['nieuwe_versie'],
+                    'site_id'      => $sid,
+                    'extension_id' => (int) $u['extension_id'],
+                    'naam'         => (string) $u['naam'],
+                ];
+            }
+        }
+
+        // Pakketten die de monitor nog bewaart, tellen ook als bron (site 0):
+        // dan kan een update nog naar andere sites als de site die hem vond
+        // inmiddels zelf is bijgewerkt. Alleen pakketten waarvan bekend is bij
+        // welke extensienaam ze horen (sinds 1.1.1).
+        foreach (updatesPakkettenInVoorraad() as $meta) {
+            if (!isset($meta['ext_naam'])) {
+                continue;
+            }
+            $sleutel = updatesDeelSleutel((string) $meta['ext_sleutel'], (string) $meta['ext_naam'], (string) $meta['versie']);
+            $b = $beste[$sleutel] ?? null;
+            if ($b === null || version_compare((string) $meta['versie'], $b['versie'], '>')) {
+                $beste[$sleutel] = [
+                    'versie'       => (string) $meta['versie'],
+                    'site_id'      => 0,
+                    'extension_id' => 0,
+                    'naam'         => (string) ($meta['naam'] ?? ''),
+                ];
+            }
+        }
+
+        // Wat er al stond, om "eerst gezien", "gemeld" en "overgeslagen" te bewaren.
+        $oud = [];
+        foreach ($pdo->query("SELECT * FROM updates_beschikbaar WHERE bron_site_id IS NOT NULL") as $r) {
+            $oud[(int) $r['site_id'] . ':' . (int) $r['extension_id']] = $r;
+        }
+
+        $nieuw = [];
+        if ($beste) {
+            foreach ($pdo->query("SELECT * FROM updates_extensies") as $e) {
+                $sid = (int) $e['site_id'];
+                // Zelfde extensie, zelfde naam en dezelfde uitvoering als nu op de site.
+                $b   = $beste[updatesDeelSleutel((string) $e['ext_sleutel'], (string) $e['naam'], (string) $e['versie'])] ?? null;
+                if ($b === null || !isset($doetMee[$sid]) || $b['site_id'] === $sid || isset($eigen[$sid][$e['ext_sleutel']])) {
+                    continue;
+                }
+                if ((string) $e['versie'] === '' || !version_compare($b['versie'], (string) $e['versie'], '>')) {
+                    continue;
+                }
+                $vorige = $oud[$sid . ':' . (int) $e['extension_id']] ?? null;
+                $zelfde = $vorige !== null && (string) $vorige['nieuwe_versie'] === $b['versie'];
+                $nieuw[] = [
+                    $sid,
+                    (int) $e['extension_id'],
+                    (string) $e['ext_sleutel'],
+                    $b['naam'] !== '' ? $b['naam'] : (string) $e['naam'],
+                    (string) $e['type'],
+                    (string) $e['versie'],
+                    $b['versie'],
+                    $zelfde ? $vorige['eerst_gezien'] : date('Y-m-d H:i:s'),
+                    $vorige['gemeld_versie'] ?? null,
+                    $vorige['overgeslagen_versie'] ?? null,
+                    $b['site_id'],
+                    $b['extension_id'],
+                ];
+            }
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $pdo->exec("DELETE FROM updates_beschikbaar WHERE bron_site_id IS NOT NULL");
+            $invoegen = $pdo->prepare("
+                INSERT IGNORE INTO updates_beschikbaar
+                    (site_id, extension_id, ext_sleutel, naam, type, huidige_versie, nieuwe_versie,
+                     downloadsleutel, infourl, eerst_gezien, gemeld_versie, overgeslagen_versie, bron_site_id, bron_extension_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?)
+            ");
+            foreach ($nieuw as $rij) {
+                $invoegen->execute($rij);
+            }
+            $pdo->commit();
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+    } finally {
+        $pdo->prepare("SELECT RELEASE_LOCK(?)")->execute([$slot]);
+    }
+}
+
+/**
+ * Voorraad van pakketten in de monitor (uitbreidingen/updates-pakketten).
+ * Een pakket dat een site voor een andere site downloadde, blijft hier 14
+ * dagen bewaard. Zo kan het ook nog naar andere sites als de site die het
+ * downloadde inmiddels zelf is bijgewerkt (Joomla haalt de update dan uit
+ * zijn eigen lijst). Per pakket: <sha256>.<formaat> en <sha256>.json.
+ */
+function updatesPakketMap(): string
+{
+    $map = dirname(__DIR__) . '/updates-pakketten';
+    if (!is_dir($map)) {
+        @mkdir($map, 0755, true);
+        @file_put_contents($map . '/index.html', '<!DOCTYPE html><title></title>');
+        @file_put_contents($map . '/.htaccess', "Require all denied\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n");
+    }
+
+    return $map;
+}
+
+/** Alle pakketten in de voorraad (gegevens uit de .json-bestanden). */
+function updatesPakkettenInVoorraad(): array
+{
+    $lijst = [];
+    foreach ((array) glob(updatesPakketMap() . '/*.json') as $json) {
+        $meta = json_decode((string) @file_get_contents($json), true);
+        if (!is_array($meta) || !preg_match('/^[a-f0-9]{64}$/', (string) ($meta['sha256'] ?? ''))) {
+            continue;
+        }
+        $pad = dirname($json) . '/' . $meta['sha256'] . '.' . ($meta['formaat'] ?? 'zip');
+        if (is_file($pad)) {
+            $meta['pad'] = $pad;
+            $lijst[] = $meta;
+        }
+    }
+
+    return $lijst;
+}
+
+/** Het pakket voor deze extensie (met deze naam) en versie uit de voorraad, of null. */
+function updatesPakketZoek(string $extSleutel, string $versie, string $extNaam): ?array
+{
+    foreach (updatesPakkettenInVoorraad() as $meta) {
+        if ((string) $meta['ext_sleutel'] === $extSleutel && (string) $meta['versie'] === $versie
+            && isset($meta['ext_naam']) && trim(strtolower((string) $meta['ext_naam'])) === trim(strtolower($extNaam))) {
+            return $meta;
+        }
+    }
+
+    return null;
+}
+
+/** Ouder dan 14 dagen, of samen meer dan 1 GB: de oudste eerst weg. */
+function updatesPakkettenOpruimen(): void
+{
+    $lijst = updatesPakkettenInVoorraad();
+    usort($lijst, function ($a, $b) { return (int) $a['tijd'] <=> (int) $b['tijd']; });
+    $totaal = array_sum(array_map(function ($m) { return (int) @filesize($m['pad']); }, $lijst));
+    foreach ($lijst as $meta) {
+        // Ook pakketten uit 1.1.0, waarbij de extensienaam nog niet bewaard werd.
+        if ((int) $meta['tijd'] < time() - 14 * 86400 || $totaal > 1073741824 || !isset($meta['ext_naam'])) {
+            $totaal -= (int) @filesize($meta['pad']);
+            @unlink($meta['pad']);
+            @unlink(dirname($meta['pad']) . '/' . $meta['sha256'] . '.json');
+        }
+    }
+    foreach ((array) glob(updatesPakketMap() . '/*.deel') as $half) {
+        if (@filemtime($half) < time() - 3600) {
+            @unlink($half);
+        }
+    }
+}
+
+/**
+ * Laat een site die de update zelf vond het pakket downloaden, haalt het in
+ * stukken op en zet het in de voorraad. Geeft ['ok', 'meta', 'fout'].
+ */
+function updatesPakketVanSite(array $bron, array $bronK, int $bronEid, string $versie, string $extSleutel, string $naam, string $extNaam): array
+{
+    $domein = (string) $bron['domein'];
+    $mis = function (string $fout): array {
+        return ['ok' => false, 'meta' => null, 'fout' => $fout];
+    };
+
+    $gemaakt = updatesPluginVerzoek($bron, $bronK, 'pakket_maken', [
+        'extension_id'     => $bronEid,
+        'verwachte_versie' => $versie,
+    ], 600);
+    if (!$gemaakt['ok']) {
+        return $mis('Het pakket ophalen via ' . $domein . ' lukte niet: ' . $gemaakt['fout']);
+    }
+    $p = $gemaakt['antwoord'];
+    if (empty($p['succes'])) {
+        return $mis('Het pakket ophalen via ' . $domein . ' lukte niet: ' . (string) ($p['bericht'] ?? 'onbekende fout'));
+    }
+    $id      = (string) ($p['pakket'] ?? '');
+    $formaat = (string) ($p['formaat'] ?? '');
+    $grootte = (int) ($p['grootte'] ?? 0);
+    $sha     = (string) ($p['sha256'] ?? '');
+    if (!preg_match('/^[a-f0-9]{32}$/', $id) || !preg_match('/^[a-z0-9.]{2,8}$/', $formaat)
+        || !preg_match('/^[a-f0-9]{64}$/', $sha) || $grootte <= 0) {
+        return $mis('Onverwacht antwoord van ' . $domein . ' bij het klaarzetten van het pakket.');
+    }
+
+    $map  = updatesPakketMap();
+    $half = $map . '/' . $sha . '.deel';
+    $fp   = @fopen($half, 'wb');
+    if ($fp === false) {
+        updatesPluginVerzoek($bron, $bronK, 'pakket_opruimen', ['pakket' => $id], 30);
+        return $mis('De monitor kan het pakket niet tijdelijk bewaren (map uitbreidingen/updates-pakketten is niet schrijfbaar).');
+    }
+    $stuk = 1048576;
+    $fout = '';
+    for ($offset = 0; $offset < $grootte; $offset += $stuk) {
+        $gelezen = updatesPluginVerzoek($bron, $bronK, 'pakket_lezen', ['pakket' => $id, 'offset' => $offset, 'lengte' => $stuk], 120);
+        $data = $gelezen['ok'] && !empty($gelezen['antwoord']['succes']) ? base64_decode((string) ($gelezen['antwoord']['data'] ?? ''), true) : false;
+        if ($data === false || $data === '') {
+            $fout = 'Het pakket ophalen bij ' . $domein . ' werd onderbroken: '
+                . ($gelezen['fout'] !== '' ? $gelezen['fout'] : (string) ($gelezen['antwoord']['bericht'] ?? 'leeg antwoord'));
+            break;
+        }
+        fwrite($fp, $data);
+    }
+    fclose($fp);
+    updatesPluginVerzoek($bron, $bronK, 'pakket_opruimen', ['pakket' => $id], 30);
+
+    if ($fout === '' && ((int) filesize($half) !== $grootte || !hash_equals($sha, (string) hash_file('sha256', $half)))) {
+        $fout = 'Het pakket van ' . $domein . ' kwam beschadigd aan (controlesom klopt niet); er is niets veranderd.';
+    }
+    if ($fout !== '') {
+        @unlink($half);
+        return $mis($fout);
+    }
+
+    $pad = $map . '/' . $sha . '.' . $formaat;
+    @rename($half, $pad);
+    $meta = [
+        'sha256'      => $sha,
+        'formaat'     => $formaat,
+        'grootte'     => $grootte,
+        'ext_sleutel' => $extSleutel,
+        'versie'      => $versie,
+        'naam'        => $naam,
+        'ext_naam'    => $extNaam,
+        'bron'        => $domein,
+        'tijd'        => time(),
+    ];
+    @file_put_contents($map . '/' . $sha . '.json', json_encode($meta));
+    updatesPakkettenOpruimen();
+    $meta['pad'] = $pad;
+
+    return ['ok' => true, 'meta' => $meta, 'fout' => ''];
+}
+
+/**
+ * Zorgt dat het pakket voor deze gedeelde update in de voorraad staat: uit
+ * de voorraad, of via de bronsite, of via een andere site die dezelfde
+ * update ook zelf vond.
+ */
+function updatesPakketVoorUpdate(PDO $pdo, array $update): array
+{
+    $sleutel = (string) $update['ext_sleutel'];
+    $versie  = (string) $update['nieuwe_versie'];
+    $extNaam = updatesExtNaam($pdo, (int) $update['site_id'], (int) $update['extension_id']);
+    if ($extNaam === '') {
+        return ['ok' => false, 'meta' => null, 'fout' => 'De monitor weet niet welke extensie dit op deze site precies is. Haal de updates opnieuw op.'];
+    }
+    $meta    = updatesPakketZoek($sleutel, $versie, $extNaam);
+    if ($meta !== null) {
+        return ['ok' => true, 'meta' => $meta, 'fout' => ''];
+    }
+
+    // Eerst de bron uit de lijst, daarna elke andere site met dezelfde update.
+    $kandidaten = [];
+    if ((int) ($update['bron_site_id'] ?? 0) > 0) {
+        $kandidaten[(int) $update['bron_site_id']] = (int) ($update['bron_extension_id'] ?? 0);
+    }
+    $stmt = $pdo->prepare("
+        SELECT site_id, extension_id FROM updates_beschikbaar
+        WHERE bron_site_id IS NULL AND ext_sleutel = ? AND nieuwe_versie = ?
+        ORDER BY site_id
+    ");
+    $stmt->execute([$sleutel, $versie]);
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $kandidaten += [(int) $r['site_id'] => (int) $r['extension_id']];
+    }
+
+    $laatsteFout = 'Geen enkele site heeft deze update (nog) klaarstaan, en het pakket is niet (meer) in de monitor bewaard. Haal de updates opnieuw op.';
+    foreach ($kandidaten as $bronId => $bronEid) {
+        // Alleen een site waar de extensie dezelfde naam heeft (bijv. niet
+        // de gratis uitvoering voor een site met de betaalde).
+        if (updatesExtNaam($pdo, $bronId, $bronEid) !== $extNaam) {
+            continue;
+        }
+        $bron  = updatesHaalSite($pdo, $bronId);
+        $bronK = updatesHaalKoppeling($pdo, $bronId);
+        if ($bron === null || $bronK === null || updatesIsUitgesloten($pdo, $bronId)
+            || version_compare((string) $bronK['plugin_versie'], UPDATES_PLUGIN_DELEN, '<')
+            || (string) ($bronK['pakketten'] ?? '') === '0') {
+            continue;
+        }
+        $r = updatesPakketVanSite($bron, $bronK, $bronEid, $versie, $sleutel, (string) $update['naam'], $extNaam);
+        if ($r['ok']) {
+            return $r;
+        }
+        $laatsteFout = $r['fout'];
+    }
+
+    return ['ok' => false, 'meta' => null, 'fout' => $laatsteFout];
+}
+
+/**
+ * Een site gaat een update zelf installeren die andere sites via hem
+ * krijgen: eerst het pakket voor die sites in de voorraad zetten. Na de
+ * installatie haalt Joomla de update uit zijn lijst en kan deze site het
+ * pakket niet meer downloaden. Mislukt dit, dan gaat de eigen update
+ * gewoon door.
+ */
+function updatesBewaarPakketVoorAnderen(PDO $pdo, array $update): void
+{
+    if (!updatesDelenAan($pdo) || (int) $update['extension_id'] <= 0 || ($update['bron_site_id'] ?? null) !== null) {
+        return;
+    }
+    $stmt = $pdo->prepare("SELECT COUNT(*) FROM updates_beschikbaar WHERE bron_site_id IS NOT NULL AND ext_sleutel = ? AND nieuwe_versie = ?");
+    $stmt->execute([(string) $update['ext_sleutel'], (string) $update['nieuwe_versie']]);
+    $extNaam = updatesExtNaam($pdo, (int) $update['site_id'], (int) $update['extension_id']);
+    if ((int) $stmt->fetchColumn() === 0 || $extNaam === ''
+        || updatesPakketZoek((string) $update['ext_sleutel'], (string) $update['nieuwe_versie'], $extNaam) !== null) {
+        return;
+    }
+    $site = updatesHaalSite($pdo, (int) $update['site_id']);
+    $k    = updatesHaalKoppeling($pdo, (int) $update['site_id']);
+    if ($site !== null && $k !== null && version_compare((string) $k['plugin_versie'], UPDATES_PLUGIN_DELEN, '>=')) {
+        updatesPakketVanSite($site, $k, (int) $update['extension_id'], (string) $update['nieuwe_versie'], (string) $update['ext_sleutel'], (string) $update['naam'], $extNaam);
+    }
+}
+
+/**
+ * Een gedeelde update installeren: het pakket (uit de voorraad of via een
+ * andere site) in stukken naar deze site brengen en de plugin het daar
+ * laten installeren. Geeft hetzelfde soort antwoord als
+ * updatesPluginVerzoek() voor 'installeer'.
+ */
+function updatesGedeeldPakket(PDO $pdo, array $site, array $koppeling, array $update, bool $snapshot): array
+{
+    $mis = function (string $fout): array {
+        return ['ok' => false, 'antwoord' => null, 'fout' => $fout, 'http' => 0, 'timeout' => false];
+    };
+    if (version_compare((string) $koppeling['plugin_versie'], UPDATES_PLUGIN_DELEN, '<')) {
+        return $mis('Hiervoor is plugin ' . UPDATES_PLUGIN_DELEN . ' nodig op deze site. Werk eerst de plugin bij (tabblad Updater-plugins).');
+    }
+
+    $pakket = updatesPakketVoorUpdate($pdo, $update);
+    if (!$pakket['ok']) {
+        return $mis($pakket['fout']);
+    }
+    $meta = $pakket['meta'];
+
+    // In stukken naar deze site brengen.
+    $id = bin2hex(random_bytes(16));
+    $fp = @fopen($meta['pad'], 'rb');
+    if ($fp === false) {
+        return $mis('De monitor kan het bewaarde pakket niet lezen.');
+    }
+    $offset = 0;
+    while (!feof($fp)) {
+        $data = (string) fread($fp, 1048576);
+        if ($data === '') {
+            break;
+        }
+        $verzonden = updatesPluginVerzoek($site, $koppeling, 'pakket_ontvangen', [
+            'pakket'  => $id,
+            'formaat' => $meta['formaat'],
+            'offset'  => $offset,
+            'data'    => base64_encode($data),
+        ], 120);
+        if (!$verzonden['ok'] || empty($verzonden['antwoord']['succes'])) {
+            fclose($fp);
+            return $mis('Het pakket naar deze site brengen lukte niet: '
+                . ($verzonden['fout'] !== '' ? $verzonden['fout'] : (string) ($verzonden['antwoord']['bericht'] ?? 'onbekende fout')));
+        }
+        $offset += strlen($data);
+    }
+    fclose($fp);
+
+    // Installeren, met dezelfde afhandeling als een gewone update.
+    $antwoord = updatesPluginVerzoek($site, $koppeling, 'installeer_pakket', [
+        'extension_id'     => (int) $update['extension_id'],
+        'pakket'           => $id,
+        'formaat'          => $meta['formaat'],
+        'sha256'           => $meta['sha256'],
+        'verwachte_versie' => (string) $update['nieuwe_versie'],
+        'snapshot'         => $snapshot,
+        'snapshot_max_mb'  => 1000,
+    ], 600);
+    if ($antwoord['ok'] && is_array($antwoord['antwoord'])) {
+        $antwoord['antwoord']['bericht'] = trim((string) ($antwoord['antwoord']['bericht'] ?? '') . ' (pakket via ' . ($meta['bron'] ?? 'een andere site') . ')');
+    }
+
+    return $antwoord;
 }
 
 /** Vraagt de status van de plugin op (versie, aan/uit, bezig). */
@@ -875,14 +1438,35 @@ function updatesInstalleer(PDO $pdo, array $site, int $extensionId, string $runI
         return updatesInstalleerKern($pdo, $site, 'binnen', (string) $update['nieuwe_versie'], $runId, $bron);
     }
 
+    // Ging in deze ronde de update van Joomla zelf op deze site niet goed,
+    // dan de extensies niet bijwerken: die horen bij een werkende Joomla.
+    if ($runId !== '') {
+        $kern = $pdo->prepare("
+            SELECT resultaat FROM updates_geschiedenis
+            WHERE run_id = ? AND site_id = ? AND extension_id = ?
+            ORDER BY id DESC LIMIT 1
+        ");
+        $kern->execute([$runId, $siteId, UPDATES_KERN_ID]);
+        $kernResultaat = $kern->fetchColumn();
+        if ($kernResultaat !== false && $kernResultaat !== 'succes') {
+            return ['resultaat' => 'overgeslagen', 'bericht' => 'Niet bijgewerkt, omdat de update van Joomla zelf op deze site niet lukte. Los dat eerst op.'];
+        }
+    }
+
     // Ruim, want grote pakketten kunnen even duren. De plugin maakt de
     // installatie ook af als de monitor eerder ophoudt met wachten.
-    $antwoord = updatesPluginVerzoek($site, $koppeling, 'installeer', [
-        'extension_id'     => $extensionId,
-        'verwachte_versie' => (string) $update['nieuwe_versie'],
-        'snapshot'         => haalInstelling($pdo, 'updates_snapshot', '1') === '1',
-        'snapshot_max_mb'  => 1000,
-    ], 600);
+    // Een update die een andere site vond: het pakket komt via die site.
+    if (($update['bron_site_id'] ?? null) === null) {
+        updatesBewaarPakketVoorAnderen($pdo, $update);
+    }
+    $antwoord = ($update['bron_site_id'] ?? null) !== null
+        ? updatesGedeeldPakket($pdo, $site, $koppeling, $update, haalInstelling($pdo, 'updates_snapshot', '1') === '1')
+        : updatesPluginVerzoek($site, $koppeling, 'installeer', [
+            'extension_id'     => $extensionId,
+            'verwachte_versie' => (string) $update['nieuwe_versie'],
+            'snapshot'         => haalInstelling($pdo, 'updates_snapshot', '1') === '1',
+            'snapshot_max_mb'  => 1000,
+        ], 600);
 
     $controle = '';
 
@@ -1200,8 +1784,11 @@ function updatesTakenVoorAlles(PDO $pdo): array
         SELECT u.*, s.domein, s.categorie, s.id AS sid
         FROM updates_beschikbaar u
         JOIN sites s ON s.id = u.site_id
-        ORDER BY s.domein, u.naam
+        ORDER BY s.domein, (u.extension_id = -1) DESC, u.naam
     ")->fetchAll(PDO::FETCH_ASSOC);
+    // Per site eerst Joomla zelf, daarna de extensies (extension_id -1 is
+    // Joomla). De pagina en de cronjob werken de taken van één site in deze
+    // volgorde af, één tegelijk.
 
     foreach ($rijen as $rij) {
         $site = ['id' => (int) $rij['sid'], 'domein' => $rij['domein'], 'categorie' => $rij['categorie']];
@@ -2565,10 +3152,18 @@ function updatesLocaties(PDO $pdo, array $site, string $modus): array
  * Stuurt één e-mail met wat er in deze run is bijgewerkt (alle sites samen),
  * plus nieuwe updates die op een handmatige beslissing wachten en nog niet
  * eerder gemeld zijn. Verstuurt niets als er niets te melden is.
+ *
+ * $handmatig: de run is met de hand gestart (Alle geactiveerde updates
+ * uitvoeren). Daarvoor geldt een eigen instelling die standaard uit staat;
+ * na de cronjob gaat de e-mail standaard wel.
  */
-function updatesStuurSamenvatting(PDO $pdo, string $runId): string
+function updatesStuurSamenvatting(PDO $pdo, string $runId, bool $handmatig = false): string
 {
-    if (haalInstelling($pdo, 'updates_mail', '1') !== '1') {
+    if ($handmatig) {
+        if (haalInstelling($pdo, 'updates_mail_handmatig', '0') !== '1') {
+            return '';
+        }
+    } elseif (haalInstelling($pdo, 'updates_mail', '1') !== '1') {
         return 'E-mail staat uit.';
     }
 
@@ -2713,4 +3308,247 @@ function updatesStuurSamenvatting(PDO $pdo, string $runId): string
     }
 
     return $verstuurd ? "E-mail verstuurd naar $naar." : 'Versturen van de e-mail is mislukt.';
+}
+
+// ------------------------------------------------------------------
+// Na het bijwerken: de bijgewerkte sites opnieuw laten scannen
+// ------------------------------------------------------------------
+// De overzichtspagina van de monitor toont de versies uit de laatste scan
+// van elke site. Na een geslaagde update is die dus verouderd tot de
+// volgende scan. Daarom laat deze uitbreiding na het bijwerken alleen de
+// bijgewerkte sites opnieuw scannen, met dezelfde stappen als "Herscan
+// alleen deze website" in de monitor:
+//   1. start_scan.php?site_id=   - het scanscript op de site starten
+//   2. wachten tot het resultaat bij de monitor is aangekomen
+//   3. check_sites.php?site_id=  - website- en SSL-status
+//   4. haal_versies_op.php?site_id= - Joomla- en extensieversies
+//   5. vergelijk_kern_bestanden.php - alleen als Joomla zelf is bijgewerkt
+// De stappen gaan als losse verzoeken naar de monitor, met de cron-code en
+// het monitoradres van Configuratie (net als de cronjob van de monitor
+// zelf). Zo hoeft de browser niet op de sessie te wachten en kunnen
+// meerdere sites tegelijk.
+
+const UPDATES_HERSCAN_WACHTEN = 120;   // seconden: zo lang wachten op het scanresultaat
+const UPDATES_HERSCAN_TEGELIJK = 3;    // sites tegelijk opnieuw scannen
+
+/**
+ * Monitoradres en cron-code voor de herscan. Geeft ['ok' => bool,
+ * 'basis' => string, 'code' => string, 'fout' => string] terug.
+ */
+function updatesHerscanToegang(PDO $pdo): array
+{
+    $basis = rtrim(trim((string) haalInstelling($pdo, 'monitor_basis_url', '')), '/');
+    $code  = (string) ontsleutelWaarde((string) haalInstelling($pdo, 'cron_geheime_code', ''));
+    if ($basis === '' || $code === '') {
+        return ['ok' => false, 'basis' => '', 'code' => '',
+            'fout' => 'Opnieuw scannen kan niet: vul bij Configuratie het adres van de monitor en de geheime cron-code in.'];
+    }
+    if (!function_exists('curl_init')) {
+        return ['ok' => false, 'basis' => '', 'code' => '', 'fout' => 'Opnieuw scannen kan niet: cURL ontbreekt op deze server.'];
+    }
+
+    return ['ok' => true, 'basis' => $basis, 'code' => $code, 'fout' => ''];
+}
+
+/**
+ * Roept één stap van de monitor aan. Geeft ['ok' => bool, 'http' => int,
+ * 'tekst' => string, 'fout' => string] terug.
+ */
+function updatesMonitorStap(PDO $pdo, string $script, array $parameters = [], int $timeout = 180): array
+{
+    $toegang = updatesHerscanToegang($pdo);
+    if (!$toegang['ok']) {
+        return ['ok' => false, 'http' => 0, 'tekst' => '', 'fout' => $toegang['fout']];
+    }
+
+    $parameters['cron_code'] = $toegang['code'];
+    $ch = curl_init($toegang['basis'] . '/' . $script . '?' . http_build_query($parameters));
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_MAXREDIRS      => 3,
+        CURLOPT_CONNECTTIMEOUT => 15,
+        CURLOPT_TIMEOUT        => $timeout,
+        // Net als de cronjob van de monitor zelf: de monitor roept zichzelf aan.
+        CURLOPT_SSL_VERIFYPEER => false,
+        CURLOPT_SSL_VERIFYHOST => false,
+        CURLOPT_HTTPHEADER     => ['Cache-Control: no-cache'],
+        CURLOPT_USERAGENT      => 'Mozilla/5.0 (compatible; CompactUpdater)',
+    ]);
+    $tekst = curl_exec($ch);
+    $http  = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $fout  = curl_error($ch);
+    if (PHP_VERSION_ID < 80000) {
+        curl_close($ch);
+    }
+
+    if ($tekst === false) {
+        return ['ok' => false, 'http' => 0, 'tekst' => '', 'fout' => 'De monitor reageerde niet (' . $fout . ').'];
+    }
+    if ($http === 403) {
+        return ['ok' => false, 'http' => $http, 'tekst' => (string) $tekst,
+            'fout' => 'De monitor weigerde de aanvraag (HTTP 403). Klopt de geheime cron-code bij Configuratie?'];
+    }
+    if ($http !== 200) {
+        return ['ok' => false, 'http' => $http, 'tekst' => (string) $tekst, 'fout' => "De monitor gaf HTTP $http."];
+    }
+
+    return ['ok' => true, 'http' => $http, 'tekst' => (string) $tekst, 'fout' => ''];
+}
+
+/** Wanneer het laatste scanresultaat van de site bij de monitor aankwam ('' = nooit). */
+function updatesLaatsteScan(PDO $pdo, int $siteId): string
+{
+    $stmt = $pdo->prepare("SELECT verdacht_laatste_scan FROM sites WHERE id = ?");
+    $stmt->execute([$siteId]);
+    $tijd = $stmt->fetchColumn();
+
+    return ($tijd === false || $tijd === null) ? '' : (string) $tijd;
+}
+
+/**
+ * Stap 1: de scan op de site starten. Geeft ['ok' => bool, 'basis' =>
+ * tijd van het vorige resultaat, 'fout' => string] terug.
+ */
+function updatesHerscanStart(PDO $pdo, int $siteId): array
+{
+    $basis = updatesLaatsteScan($pdo, $siteId);
+    $r = updatesMonitorStap($pdo, 'start_scan.php', ['site_id' => $siteId], 120);
+    if (!$r['ok']) {
+        return ['ok' => false, 'basis' => $basis, 'fout' => $r['fout']];
+    }
+    // start_scan.php geeft per site één regel "domein: ...". Een mislukte
+    // start, of een resultaat dat niet aankwam, staat er met ⚠️ in.
+    $site   = updatesHaalSite($pdo, $siteId);
+    $domein = $site !== null ? (string) $site['domein'] : '';
+    foreach (preg_split('/\R/', $r['tekst']) as $regel) {
+        $regel = trim(strip_tags($regel));
+        if (strpos($regel, '⚠️') === false) {
+            continue;
+        }
+        if ($domein !== '' && strpos($regel, $domein . ':') === 0) {
+            $regel = trim(substr($regel, strlen($domein) + 1));
+        }
+        if (strpos($regel, 'gestart (') === 0 && strpos($regel, '⚠️') !== false) {
+            $reden = trim(str_replace('⚠️', '', substr($regel, strpos($regel, '⚠️'))));
+            $reden = preg_replace('/^resultaat niet aangekomen:\s*/u', '', $reden);
+            return ['ok' => false, 'basis' => $basis,
+                'fout' => 'De scan is gestart, maar het resultaat kwam niet bij de monitor aan: ' . mb_substr($reden, 0, 200)];
+        }
+        return ['ok' => false, 'basis' => $basis,
+            'fout' => 'De scan kon niet worden gestart: ' . mb_substr(trim(str_replace('⚠️', '', $regel)), 0, 200)];
+    }
+
+    return ['ok' => true, 'basis' => $basis, 'fout' => ''];
+}
+
+/** Stap 2: is er sinds de start een nieuw scanresultaat aangekomen? */
+function updatesHerscanAangekomen(PDO $pdo, int $siteId, string $basis): bool
+{
+    return updatesLaatsteScan($pdo, $siteId) !== $basis;
+}
+
+/**
+ * Stap 3 en 4: website-status en versies van deze site bijwerken. Geeft
+ * ['ok' => bool, 'fout' => string] terug.
+ */
+function updatesHerscanAfronden(PDO $pdo, int $siteId): array
+{
+    $r = updatesMonitorStap($pdo, 'check_sites.php', ['site_id' => $siteId], 120);
+    if (!$r['ok']) {
+        return ['ok' => false, 'fout' => 'Website-status controleren mislukt: ' . $r['fout']];
+    }
+    $r = updatesMonitorStap($pdo, 'haal_versies_op.php', ['site_id' => $siteId], 300);
+    if (!$r['ok']) {
+        return ['ok' => false, 'fout' => 'Versies ophalen mislukt: ' . $r['fout']];
+    }
+
+    return ['ok' => true, 'fout' => ''];
+}
+
+/**
+ * Stap 5 (één keer, na alle sites): kernbestanden opnieuw vergelijken,
+ * alleen nodig als Joomla zelf is bijgewerkt. Geeft ['ok' => bool,
+ * 'fout' => string] terug.
+ */
+function updatesHerscanKern(PDO $pdo): array
+{
+    $r = updatesMonitorStap($pdo, 'vergelijk_kern_bestanden.php', [], 300);
+    if (!$r['ok']) {
+        return ['ok' => false, 'fout' => 'Kernbestanden vergelijken mislukt: ' . $r['fout']];
+    }
+    if (stripos($r['tekst'], 'Waarschuwing') !== false) {
+        return ['ok' => false, 'fout' => 'De kernbestanden konden niet voor elke Joomla-versie met het officiële pakket worden vergeleken.'];
+    }
+
+    return ['ok' => true, 'fout' => ''];
+}
+
+/**
+ * Alles in één keer, voor de cronjob: start de scans op de opgegeven
+ * sites, wacht op de resultaten en werkt daarna per site de status en de
+ * versies bij. $log krijgt per site één regel. Geeft het aantal geslaagde
+ * sites terug.
+ */
+function updatesHerscanSites(PDO $pdo, array $siteIds, bool $kern, callable $log): int
+{
+    $siteIds = array_values(array_unique(array_filter(array_map('intval', $siteIds))));
+    if (!$siteIds) {
+        return 0;
+    }
+    $toegang = updatesHerscanToegang($pdo);
+    if (!$toegang['ok']) {
+        $log('⚠️ ' . $toegang['fout']);
+        return 0;
+    }
+
+    $namen = [];
+    $gestart = [];
+    foreach ($siteIds as $id) {
+        $site = updatesHaalSite($pdo, $id);
+        if ($site === null) {
+            continue;
+        }
+        $namen[$id] = (string) $site['domein'];
+        $s = updatesHerscanStart($pdo, $id);
+        if ($s['ok']) {
+            $gestart[$id] = $s['basis'];
+        } else {
+            $log('❌ ' . $namen[$id] . ': ' . $s['fout']);
+        }
+    }
+
+    // Wachten tot alle gestarte scans hun resultaat hebben afgeleverd.
+    $wacht = $gestart;
+    $tot   = time() + UPDATES_HERSCAN_WACHTEN;
+    while ($wacht && time() < $tot) {
+        sleep(3);
+        foreach ($wacht as $id => $basis) {
+            if (updatesHerscanAangekomen($pdo, $id, $basis)) {
+                unset($wacht[$id]);
+            }
+        }
+    }
+
+    $gelukt = 0;
+    foreach ($gestart as $id => $basis) {
+        if (isset($wacht[$id])) {
+            $log('⚠️ ' . $namen[$id] . ': binnen ' . UPDATES_HERSCAN_WACHTEN . ' seconden geen scanresultaat ontvangen; de volgende scan van de monitor werkt de site bij.');
+            continue;
+        }
+        $a = updatesHerscanAfronden($pdo, $id);
+        if ($a['ok']) {
+            $gelukt++;
+            $log('✅ ' . $namen[$id] . ': opnieuw gescand, de monitor is bijgewerkt.');
+        } else {
+            $log('❌ ' . $namen[$id] . ': ' . $a['fout']);
+        }
+    }
+
+    if ($kern && $gelukt > 0) {
+        $k = updatesHerscanKern($pdo);
+        $log($k['ok'] ? '✅ Kernbestanden opnieuw vergeleken met het officiële Joomla-pakket.' : '⚠️ ' . $k['fout']);
+    }
+
+    return $gelukt;
 }

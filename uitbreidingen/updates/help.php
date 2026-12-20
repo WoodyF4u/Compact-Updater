@@ -251,23 +251,25 @@ th {
     <a href="#updates-ophalen">Updates ophalen</a>). De rest van de
     pagina is verdeeld over tabbladen; het gekozen tabblad is blauw:</p>
     <ul>
-        <li><strong>📦 Beschikbare updates</strong> - de updates die nu klaarstaan (zie <a href="#updates-lijst">Beschikbare updates</a>).</li>
-        <li><strong>🧩 Extensies</strong> - alle extensies op de sites, <em>per extensie</em> of <em>per website</em>, met wat er met hun
+        <li><strong>Beschikbare updates</strong> - de updates die nu klaarstaan (zie <a href="#updates-lijst">Beschikbare updates</a>).</li>
+        <li><strong>Extensies</strong> - alle extensies op de sites, <em>per extensie</em> of <em>per website</em>, met wat er met hun
         updates mag gebeuren (zie <a href="#updates-extensie-instellingen">Extensies</a>).</li>
-        <li><strong>🏛️ Joomla</strong> - Joomla zelf bijwerken: per site de huidige versie en de beschikbare update (zie
+        <li><strong>Joomla</strong> - Joomla zelf bijwerken: per site de huidige versie en de beschikbare update (zie
         <a href="#updates-joomla">Joomla zelf bijwerken</a>).</li>
-        <li><strong>🔌 Updater-plugins</strong> - de plugin op elke site (zie <a href="#updates-plugin">Updater-plugins</a>). Is dat
+        <li><strong>Updater-plugins</strong> - de plugin op elke site (zie <a href="#updates-plugin">Updater-plugins</a>). Is dat
         eenmaal ingericht, dan hoef je hier alleen nog te kijken als er op het tabblad een melding staat: hoeveel sites nog geen of
         een verouderde plugin hebben, en met ⚠️ hoeveel sites een fout, uitgeschakelde updatesites of uitgeschakelde updates hebben.</li>
-        <li><strong>🕓 Geschiedenis</strong> - wat er via de monitor is bijgewerkt of teruggezet (zie <a href="#updates-geschiedenis">De geschiedenis</a>).</li>
+        <li><strong>Geschiedenis</strong> - wat er via de monitor is bijgewerkt of teruggezet (zie <a href="#updates-geschiedenis">De geschiedenis</a>).</li>
     </ul>
     <p>De pagina onthoudt het gekozen tabblad, ook na verversen of wisselen van categorie.</p>
 
     <h3 id="updates-voortgang">Het voortgangsblok</h3>
     <p>Na <strong>Updates ophalen</strong>, <strong>Alle geactiveerde updates uitvoeren</strong> of het plaatsen van de plugin op
     meer sites tegelijk verschijnt boven de tabbladen een groen omlijnd blok. Bovenaan staat wat het doet (bijvoorbeeld
-    <em>Updates worden opgehaald</em>), daaronder per site of per update de stand. Het blok groeit mee met het aantal sites. Is
-    alles verwerkt, dan verandert de kop (bijvoorbeeld in <em>Updates opgehaald</em>), staat onderaan de uitkomst en de knop
+    <em>Updates worden opgehaald</em>) en hoeveel er al klaar is; die kop blijft in beeld staan. Daaronder staat per site of per
+    update de stand: 🕐 wacht nog op zijn beurt, ⏳ is bezig, daarna de uitkomst. De pagina schuift vanzelf mee, zodat je steeds
+    ziet welke sites aan de beurt zijn. Scroll je zelf, dan stopt dat meeschuiven; onderaan in beeld staat dan een melding met de
+    stand, en een klik daarop laat de pagina weer meeschuiven. Is alles verwerkt, dan verandert de kop (bijvoorbeeld in <em>Updates opgehaald</em>), staat onderaan de uitkomst en de knop
     <strong>🔄 Pagina verversen</strong>, en schuift de pagina vanzelf naar die knop. Die laadt de hele pagina met de nieuwe
     gegevens en begint weer bovenaan.</p>
 
@@ -286,14 +288,14 @@ th {
 
     <h3 id="updates-aan-de-slag">Aan de slag</h3>
     <ol>
-        <li>Open het tabblad <strong>🔌 Updater-plugins</strong> en klik op de blauwe knop <strong>Plugin installeren op … site(s)
+        <li>Open het tabblad <strong>Updater-plugins</strong> en klik op de gele knop <strong>Plugin installeren op … site(s)
         zonder plugin</strong> (of per site <strong>Installeren</strong>).</li>
         <li>Klik op de gele knop om updates op te halen: Joomla zoekt dan op de sites opnieuw naar updates (zie
         <a href="#updates-ophalen">Updates ophalen</a>).</li>
-        <li>Kies op het tabblad <strong>🧩 Extensies</strong> per extensie wat er mag (zie
+        <li>Kies op het tabblad <strong>Extensies</strong> per extensie wat er mag (zie
         <a href="#updates-extensie-instellingen">Extensies</a>). Dat kan al voordat er een update is.</li>
         <li>Werk losse updates bij met <strong>Bijwerken</strong>, of gebruik <strong>Alle geactiveerde updates uitvoeren</strong>.
-        Staan er updates klaar die automatisch mee mogen, dan is die knop blauw met een rand eromheen en staat het aantal erachter;
+        Staan er updates klaar die automatisch mee mogen, dan is die knop geel en staat het aantal erachter;
         anders is hij grijs.</li>
     </ol>
 
@@ -324,7 +326,7 @@ th {
             site; <strong>Ophalen</strong> laat Joomla op deze ene site opnieuw naar updates zoeken; <strong>Updatesites herbouwen</strong>
             is hetzelfde als herbouwen in het scherm <em>Updatesites</em> van Joomla: alle updatesites worden opnieuw opgebouwd uit de
             geïnstalleerde extensies (downloadsleutels blijven bewaard). Gebruik dat als Joomla voor een extensie geen updates (meer)
-            vindt. Staan er <em>uitgeschakelde updatesites</em>, dan zet de blauwe knop <strong>Updatesites inschakelen</strong>
+            vindt. Staan er <em>uitgeschakelde updatesites</em>, dan zet de gele knop <strong>Updatesites inschakelen</strong>
             onder die melding ze weer aan. <strong>Plugin verwijderen</strong> haalt de plugin van de site en
             <strong>🚫 Uitsluiten</strong> houdt de site buiten het centraal bijwerken (zie hieronder).</li>
         <li id="updates-resultaat"><strong>Resultaat</strong> - de uitkomst van de laatste actie op deze regel.</li>
@@ -369,7 +371,7 @@ th {
     </div>
 
     <h3 id="updates-extensie-instellingen">Het tabblad "Extensies"</h3>
-    <p>Op het tabblad <strong>🧩 Extensies</strong> staan alle extensies van derden die de scans op de sites
+    <p>Op het tabblad <strong>Extensies</strong> staan alle extensies van derden die de scans op de sites
     hebben gevonden, ook als er nu geen update voor is. Zo leg je vooraf vast wat er straks met updates mag gebeuren.
     Onderdelen van een pakket staan er niet los in: het pakket wordt als geheel bijgewerkt. Wil je de
     extensies van één website zien, kies dan <em>Per website</em> en die website bij het filter <strong>Website</strong>. De namen komen uit de extensiecatalogus van de
@@ -460,11 +462,33 @@ th {
     <h3 id="updates-alles">Alle geactiveerde updates uitvoeren</h3>
     <p>Installeert alle updates met een ✅ in de kolom <em>Bij alles uitvoeren</em>, over alle sites heen (dus ook die van de andere
     categorie, als dat is toegestaan). Je krijgt eerst een lijst ter bevestiging. Daarna zie je de voortgang per update; er worden
-    een paar sites tegelijk bijgewerkt, per site één update tegelijk. Na afloop krijg je één samenvattende e-mail voor alle sites
-    (zie <a href="#updates-instellingen">Instellingen</a>).</p>
+    vijf sites tegelijk bijgewerkt, per site één update tegelijk. Staat er voor een site ook een update van Joomla zelf klaar, dan
+    gaat die eerst; lukt die niet, dan worden de extensies van die site in deze ronde overgeslagen. Wat er gebeurd is, zie je in het voortgangsblok en in de
+    geschiedenis; een samenvattende e-mail komt hierna alleen als je dat bij <a href="#updates-instellingen">Instellingen</a> hebt
+    aangezet.</p>
+
+    <h3 id="updates-herscan">Daarna: de monitor scant de bijgewerkte sites opnieuw</h3>
+    <p>De overzichtspagina van de monitor toont de versies uit de laatste scan van elke site. Zonder nieuwe scan zou een site die
+    je net hebt bijgewerkt daar nog als verouderd staan. Daarom scant de monitor na het bijwerken <strong>alleen de sites waarop
+    een update gelukt is</strong> (of misschien gelukt, bij <em>Onbekend</em>) opnieuw. De andere sites worden niet gescand.</p>
+    <ul>
+        <li><strong>Na een ronde</strong> (<em>Alle geactiveerde updates uitvoeren</em>, of Joomla op alle sites bijwerken) komen
+        de bijgewerkte sites onderaan in het voortgangsblok, met 🔍. Er worden drie sites tegelijk gescand.</li>
+        <li><strong>Na een losse update</strong>, een Joomla-update op één site of het terugzetten van een snapshot verschijnt de stand
+        in de kolom <em>Resultaat</em>. De monitor wacht eerst een paar seconden, zodat meerdere losse updates op dezelfde site samen
+        één scan worden.</li>
+        <li>Per site gebeurt hetzelfde als bij <em>Herscan alleen deze website</em> in de monitor: de scan op de site starten, wachten
+        tot het resultaat binnen is (hooguit twee minuten), en daarna de website-status en de Joomla- en extensieversies bijwerken.
+        Is Joomla zelf bijgewerkt, dan vergelijkt de monitor daarna ook de kernbestanden opnieuw met het officiële pakket.</li>
+        <li>Komt er binnen twee minuten geen scanresultaat, dan zie je dat bij de site; de volgende gewone scan van de monitor werkt
+        die site dan alsnog bij.</li>
+        <li>Verlaat je de pagina terwijl er nog sites worden gescand, dan vraagt de browser eerst of je dat zeker weet.</li>
+    </ul>
+    <p>Dit gebeurt via het adres van de monitor en de geheime cron-code bij <em>Configuratie</em> (dezelfde als voor de cronjob).
+    Zijn die niet ingevuld, dan meldt de pagina dat het opnieuw scannen niet kon; de updates zelf zijn dan wel gewoon uitgevoerd.</p>
 
     <h3 id="updates-joomla">Joomla zelf bijwerken</h3>
-    <p>Op het tabblad <strong>🏛️ Joomla</strong> zie je per site welke versie van Joomla er draait en of er een nieuwere versie
+    <p>Op het tabblad <strong>Joomla</strong> zie je per site welke versie van Joomla er draait en of er een nieuwere versie
     binnen dezelfde hoofdversie is. Die update staat ook als eerste regel (<em>Joomla</em>) bij <em>Beschikbare updates</em>. De
     plugin werkt Joomla bij met dezelfde onderdelen als de Joomla-update in het beheer van Joomla: Joomla zoekt in zijn eigen
     updatebron, het pakket wordt gedownload en gecontroleerd op de controlesom van Joomla, en daarna worden de bestanden geplaatst
@@ -483,6 +507,10 @@ th {
     site uit te sluiten van automatisch bijwerken van Joomla. De standaard voor alle extensies (tabblad <em>Extensies</em>) geldt
     niet voor Joomla. Een automatische stand betekent dat Joomla meegaat met <strong>Alle geactiveerde updates uitvoeren</strong>
     en met de cronjob, zonder dat iemand op een knop drukt.</p>
+    <p>Met de knop <strong>Joomla bijwerken op … site(s)</strong> boven de tabel werk je Joomla in één keer bij op alle sites
+    met een update binnen de huidige hoofdversie, vijf sites tegelijk. Sites die op <em>Overslaan</em> staan of uitgesloten zijn,
+    doen niet mee; sites op <em>Handmatig</em> wel, omdat je de knop zelf indrukt. Ook hier vraagt de monitor eerst om akkoord,
+    omdat er geen back-up wordt gemaakt.</p>
     <p>Komt het antwoord van de site niet terug terwijl de nieuwe bestanden al geplaatst zijn, dan maakt de monitor de update bij
     de volgende poging eerst af. Lukt het afronden niet, zet dan de back-up van de hosting terug.</p>
     <h4 id="updates-joomla-hoofdversie">Een nieuwe hoofdversie</h4>
@@ -493,6 +521,31 @@ th {
     nieuwe versie. Vindt die controle een probleem, dan wordt er niet bijgewerkt en zie je wat er eerst moet gebeuren. Kon Joomla
     van sommige extensies niet nagaan of ze geschikt zijn, dan zie je die in de vraag om akkoord, zodat je dat eerst kunt
     nakijken.</p>
+
+    <h3 id="updates-delen">Gedeelde updates (via een andere site)</h3>
+    <p>Soms vindt Joomla op een site een update niet, terwijl dezelfde extensie op een andere site wel een update heeft. Meestal
+    komt dat doordat de server van de maker vanaf die hosting niet bereikbaar is. De monitor vergelijkt daarom bij het ophalen de
+    extensies van alle sites. Staat dezelfde extensie op een site met een oudere versie, terwijl een andere site er een update
+    voor vond, dan staat die update ook bij die site, met <strong>🔗 via</strong> en de naam van de site die
+    hem vond.</p>
+    <p>"Dezelfde extensie" betekent: hetzelfde type en dezelfde technische naam, dezelfde naam zoals Joomla die toont, én dezelfde
+    uitvoering. Sommige makers leveren een gratis en een betaalde uitvoering onder dezelfde technische naam; die herken je aan de
+    naam (bijvoorbeeld <em>Professional</em> of <em>Core</em>) of aan wat er achter het versienummer staat (bijvoorbeeld
+    <em>PRO</em>). Een update van de gratis uitvoering komt dus nooit bij een site met de betaalde, en andersom.</p>
+    <p>Bij het bijwerken downloadt de site die de update vond het pakket, precies zoals Joomla dat daar zelf zou doen: met de
+    downloadsleutel of de inloggegevens van het abonnement die daar zijn ingesteld. De monitor controleert het pakket en brengt het
+    naar de andere site, waar de plugin het installeert. Er wordt alleen geïnstalleerd als het pakket volgens zijn eigen gegevens
+    bij een extensie hoort die al op die site staat, en als het een nieuwere versie is. De snapshot vooraf en het terugzetten
+    werken zoals bij elke andere update.</p>
+    <p>De monitor bewaart zo'n pakket 14 dagen (in de map <code>uitbreidingen/updates-pakketten</code>, niet via het web
+    bereikbaar). Zo kan het ook nog naar andere sites als de site die het downloadde inmiddels zelf is bijgewerkt. Staat dan
+    <em>via een eerder gedownload pakket</em>, dan komt het uit die voorraad.</p>
+    <div class="tip">
+        ⚠️ Een pakket van de ene site gaat zo naar de andere. Gebruik dit alleen als je licentie of abonnement voor de extensie
+        geldt voor al die sites. Je zet het uit bij <a href="#updates-instellingen">Instellingen</a> (voor alle sites), of per site
+        in de plugin <em>Systeem - Compact Updater</em> in Joomla, met <em>Gedeelde updates toestaan</em>.
+    </div>
+    <p>Hiervoor is versie 2.2.0 van de plugin nodig, op beide sites.</p>
 
     <h3 id="updates-snapshot">Snapshots en terugzetten</h3>
     <p>Vóór elke update maakt de plugin een <strong>snapshot</strong> van de extensie: de bestanden, de eigen databasetabellen en de
@@ -520,9 +573,12 @@ th {
     <h3 id="updates-instellingen">Instellingen</h3>
     <ul>
         <li><strong>Ook websites van anderen mogen worden bijgewerkt</strong> - staat standaard uit.</li>
-        <li><strong>Samenvattende e-mail</strong> - na <strong>Alle geactiveerde updates uitvoeren</strong> en na de cronjob één e-mail
-        voor alle sites samen: wat is bijgewerkt, wat mislukte, en welke nieuwe updates op een handmatige beslissing wachten. Elke
-        nieuwe versie wordt daarin maar één keer gemeld. Het adres is dat van <a href="<?php echo MONITOR_URL; ?>help.php#email">E-mailmeldingen</a>.</li>
+        <li><strong>Samenvattende e-mail</strong> - na de cronjob één e-mail voor alle sites samen: wat is bijgewerkt, wat mislukte,
+        en welke nieuwe updates op een handmatige beslissing wachten. Elke nieuwe versie wordt daarin maar één keer gemeld. Staat
+        standaard aan. Met <strong>Ook na Alle geactiveerde updates uitvoeren</strong> krijg je die e-mail ook als je het bijwerken
+        zelf start; dat staat standaard uit, omdat je de uitkomst dan al op het scherm ziet. Het adres is dat van <a href="<?php echo MONITOR_URL; ?>help.php#email">E-mailmeldingen</a>.</li>
+        <li><strong>Gedeelde updates</strong> - een update die een site vond ook aanbieden op sites met dezelfde extensie die hem
+        zelf niet vinden; zie <a href="#updates-delen">Gedeelde updates</a>. Staat standaard aan.</li>
         <li><strong>Snapshot vóór elke update</strong> - aanbevolen; zie <a href="#updates-snapshot">Snapshots en terugzetten</a>.
         Dit geldt voor extensies; vóór een update van Joomla zelf wordt geen snapshot of back-up gemaakt.</li>
         <li><strong>Ook bijwerken naar een nieuwe hoofdversie van Joomla toestaan</strong> - staat standaard uit. Staat het aan, dan
@@ -535,6 +591,7 @@ th {
         <li id="updates-cron"><strong>Cronjob</strong> - met een cronjob op <code>uitbreidingen/updates/cron_updates.php</code> (met dezelfde geheime
         cron-code als de gewone cronjob, zie <a href="<?php echo MONITOR_URL; ?>help.php#cronjob">Automatiseren met een cronjob</a>) gebeurt automatisch wat je anders
         met <strong>Updates ophalen</strong> en <strong>Alle geactiveerde updates uitvoeren</strong> doet, gevolgd door de e-mail.
+        Ook dan scant de monitor daarna alleen de bijgewerkte sites opnieuw (zie <a href="#updates-herscan">hierboven</a>).
         Bij voorkeur via PHP op de commandoregel, omdat het bijwerken van veel sites lang kan duren. Met het tijdvenster werkt de
         cronjob alleen bij tussen de opgegeven uren.</li>
     </ul>
@@ -558,8 +615,8 @@ th {
     <a href="<?php echo MONITOR_URL; ?>help.php#admin-tools">Akeeba Admin Tools</a>).</p>
 
     <h3 id="updates-zelf">Deze uitbreiding bijwerken</h3>
-    <p>Rechtsboven op de pagina Updates staat de versie van de uitbreiding. De monitor kijkt hooguit eens per 6 uur of er een
-    nieuwere versie is. Is die er, dan wordt de versie een knop <strong>⬆️ Nieuwe versie … beschikbaar</strong>. Na een klik zie je
+    <p>Rechtsboven op de pagina Updates, links van de knoppen, staat de versie van de uitbreiding. De monitor kijkt hooguit eens per 6 uur of er een
+    nieuwere versie is; klik op het versienummer om meteen opnieuw te kijken. Is die er, dan wordt de versie een knop <strong>⬆️ Nieuwe versie … beschikbaar</strong>. Na een klik zie je
     wat er nieuw is, en na akkoord werkt de monitor de uitbreiding meteen bij:</p>
     <ul>
         <li>de nieuwe versie wordt gedownload en gecontroleerd op de controlesom die bij de release hoort;</li>

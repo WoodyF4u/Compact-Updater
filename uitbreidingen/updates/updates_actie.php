@@ -14,10 +14,14 @@
 //   overslaan        site_id, extension_id, versie ('' = weer meenemen)
 //   taken            -                            - lijst voor "Alle geactiveerde updates uitvoeren"
 //   afronden         run_id                       - één samenvattende e-mail versturen
-//   instellingen     anderen_toestaan, mail
+//   instellingen     anderen_toestaan, mail, mail_handmatig
 //   koppeling_wissen site_id                      - koppeling vergeten (de plugin blijft op de site)
 //   terugzetten      geschiedenis_id              - snapshot van een eerdere update terugzetten
 //   locaties         site_id, modus               - updatesites inschakelen of herbouwen
+//   herscan_start    site_id                      - na het bijwerken: de scan op de site starten
+//   herscan_status   site_id, basis               - is het nieuwe scanresultaat al binnen?
+//   herscan_afronden site_id                      - website-status en versies in de monitor bijwerken
+//   herscan_kern     -                            - kernbestanden opnieuw vergelijken (na een Joomla-update)
 //   zelf_controle    opnieuw                      - is er een nieuwere versie van deze uitbreiding?
 //   zelf_bijwerken   -                            - deze uitbreiding bijwerken vanaf GitHub
 
@@ -48,6 +52,12 @@ if (!csrfTokenGeldig()) {
     echo json_encode(['succes' => false, 'foutmelding' => 'Ongeldige aanvraag (CSRF-token verlopen). Ververs de pagina.']);
     exit;
 }
+
+// De sessie is vanaf hier niet meer nodig. Meteen sluiten: PHP laat zolang
+// een sessie open is alle andere verzoeken van dezelfde browser wachten,
+// waardoor "per site tegelijk" (ophalen, installeren, plugins plaatsen)
+// anders toch gewoon één voor één ging.
+session_write_close();
 
 // Een installatie mag 10 minuten duren, plus de controle achteraf (zie updatesControleerAfloop()).
 @set_time_limit(900);
@@ -130,12 +140,18 @@ try {
 
         case 'afronden':
             $runId = preg_replace('/[^a-f0-9]/', '', (string) ($_POST['run_id'] ?? ''));
-            antwoord(['succes' => true, 'bericht' => $runId !== '' ? updatesStuurSamenvatting($pdo, $runId) : '']);
+            antwoord(['succes' => true, 'bericht' => $runId !== '' ? updatesStuurSamenvatting($pdo, $runId, true) : '']);
 
         case 'instellingen':
             slaInstellingOp($pdo, 'updates_anderen_toestaan', !empty($_POST['anderen_toestaan']) ? '1' : '0');
             slaInstellingOp($pdo, 'updates_mail', !empty($_POST['mail']) ? '1' : '0');
+            slaInstellingOp($pdo, 'updates_mail_handmatig', !empty($_POST['mail_handmatig']) ? '1' : '0');
             slaInstellingOp($pdo, 'updates_snapshot', !empty($_POST['snapshot']) ? '1' : '0');
+            $delenWas = updatesDelenAan($pdo);
+            slaInstellingOp($pdo, 'updates_delen', !empty($_POST['delen']) ? '1' : '0');
+            if ($delenWas !== updatesDelenAan($pdo)) {
+                updatesDeelUpdates($pdo);
+            }
             slaInstellingOp($pdo, 'updates_admintools', !empty($_POST['admintools']) ? '1' : '0');
             slaInstellingOp($pdo, 'updates_kern_hoofdversie', !empty($_POST['kern_hoofdversie']) ? '1' : '0');
             $van = (string) ($_POST['venster_van'] ?? '');
@@ -164,8 +180,31 @@ try {
             antwoord(['succes' => true, 'bericht' => $uit ? 'Uitgesloten van updates.' : 'Weer toegelaten.']);
 
         case 'terugzetten':
-            $r = updatesZetTerug($pdo, (int) ($_POST['geschiedenis_id'] ?? 0));
-            antwoord(['succes' => $r['ok'], 'bericht' => $r['bericht'], 'foutmelding' => $r['ok'] ? '' : $r['bericht']]);
+            $geschiedenisId = (int) ($_POST['geschiedenis_id'] ?? 0);
+            $r = updatesZetTerug($pdo, $geschiedenisId);
+            // De site erbij, zodat de pagina die daarna opnieuw kan laten scannen.
+            $stmt = $pdo->prepare("SELECT site_id FROM updates_geschiedenis WHERE id = ?");
+            $stmt->execute([$geschiedenisId]);
+            antwoord(['succes' => $r['ok'], 'bericht' => $r['bericht'], 'foutmelding' => $r['ok'] ? '' : $r['bericht'],
+                'site_id' => (int) $stmt->fetchColumn()]);
+
+        case 'herscan_start':
+            vereisSite($pdo, $siteId);
+            $r = updatesHerscanStart($pdo, $siteId);
+            antwoord(['succes' => $r['ok'], 'basis' => $r['basis'], 'foutmelding' => $r['fout'], 'wachten' => UPDATES_HERSCAN_WACHTEN]);
+
+        case 'herscan_status':
+            vereisSite($pdo, $siteId);
+            antwoord(['succes' => true, 'aangekomen' => updatesHerscanAangekomen($pdo, $siteId, (string) ($_POST['basis'] ?? ''))]);
+
+        case 'herscan_afronden':
+            vereisSite($pdo, $siteId);
+            $r = updatesHerscanAfronden($pdo, $siteId);
+            antwoord(['succes' => $r['ok'], 'foutmelding' => $r['fout']]);
+
+        case 'herscan_kern':
+            $r = updatesHerscanKern($pdo);
+            antwoord(['succes' => $r['ok'], 'foutmelding' => $r['fout']]);
 
         case 'locaties':
             $site  = vereisSite($pdo, $siteId);
