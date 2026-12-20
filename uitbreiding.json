@@ -1,10 +1,10 @@
 {
-    "versie": "1.1.1",
-    "datum": "2026-11-27",
-    "download": "https://github.com/WoodyF4u/Compact-Updater/releases/download/uitbreiding-v1.1.1/uitbreiding-updates.zip",
-    "sha256": "b9f677890fc6c1bf7269d8f913fe532d8764d8256d83478274527f4c507ea668",
+    "versie": "1.1.2",
+    "datum": "2026-12-20",
+    "download": "https://github.com/WoodyF4u/Compact-Updater/releases/download/uitbreiding-v1.1.2/uitbreiding-updates.zip",
+    "sha256": "b5457cea1a3ba6a94c61d1de347e8afa01ddde70049eb0390c3e08b5d936e155",
     "wijzigingen": [
-        "Gedeelde updates alleen bij dezelfde uitvoering (gratis of betaald)",
-        "Pakketvoorraad opschonen bij ophalen"
+        "Bijgewerkte sites opnieuw scannen",
+        "Versie rechtsboven op de pagina"
     ]
 }
